@@ -11,7 +11,12 @@ There are no lives and no failing: a blocked arrow just bumps and slides back.
   and the solution chains get deeper. Some boards come in shapes (heart, ring, diamond,
   cross, hourglass, arch, circle…).
 - **Random puzzles**: endless boards in Small / Medium / Large / Huge.
-- **Hints** (unlimited), restart, level select with ✓ solved and ★ perfect (no bumps).
+- **Hints** (unlimited), restart, level select showing solved and ★ perfect (no bumps) levels.
+- **Pinch to zoom, drag with one finger to pan** (with momentum); a reset button appears while zoomed.
+  Arrows fire when you lift your finger, so a drag never triggers one by accident.
+- Minimal monochrome look: white arrows on true black. Arrows trace in at level start, leave a
+  trail and a spark as they escape, and the board ripples when cleared. The only colour is a
+  brief red flash on the arrow that blocked you.
 - Progress is saved on the device. Optional vibration.
 
 Every level is **guaranteed solvable**: the generator adds arrows one at a time, and each
@@ -38,5 +43,6 @@ private key before publishing to an app store.
 - `game/Model.kt`: arrows, levels, board rules (`Board.blocker`, greedy solver)
 - `game/LevelGenerator.kt`: solvable-by-construction generator and board shapes
 - `game/LevelCatalog.kt`: difficulty curve for the 1000 levels and random sizes
-- `GameView.kt`: rendering, slide/bump animations, touch handling
-- `MainActivity.kt`: menu, level select, random mode, win screen
+- `GameView.kt`: rendering, animations, zoom/pan, touch handling
+- `MainActivity.kt`: menu (with a self-playing demo board), level select, random mode, win screen
+- `IconView.kt`: the hand-drawn line icons

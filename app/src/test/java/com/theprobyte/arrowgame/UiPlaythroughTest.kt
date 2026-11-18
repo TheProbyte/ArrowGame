@@ -10,6 +10,8 @@ import android.view.ViewGroup
 import android.widget.TextView
 import com.theprobyte.arrowgame.game.LevelCatalog
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,14 +31,27 @@ import java.time.Duration
 class UiPlaythroughTest {
 
     private val shotDir: File? = System.getProperty("arrowgame.shots")?.let { File(it).apply { mkdirs() } }
+    private var scratch: Bitmap? = null
 
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
-    private fun snap(root: View, name: String) {
-        val dir = shotDir ?: return
+    /** Draws the screen (which drives time-based animations) and optionally saves it. */
+    private fun frame(root: View, name: String? = null) {
+        if (name == null || shotDir == null) {
+            // Full-size target: views outside the canvas clip are skipped and would never animate.
+            val s = scratch?.takeIf { it.width == root.width && it.height == root.height }
+                ?: Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { scratch = it }
+            root.draw(Canvas(s)); return
+        }
         val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bmp))
-        FileOutputStream(File(dir, "$name.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        FileOutputStream(File(shotDir, "$name.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** Advances time in small steps, drawing each step like the display would. */
+    private fun play(root: View, ms: Long) {
+        var left = ms
+        while (left > 0) { val s = minOf(50L, left); idle(s); frame(root); left -= s }
     }
 
     private fun <T : View> find(v: View, cls: Class<T>): T? {
@@ -51,99 +66,159 @@ class UiPlaythroughTest {
         return null
     }
 
+    private fun findIcon(v: View, kind: IconView.Kind): IconView? {
+        if (v is IconView && v.contentDescription == kind.name.lowercase()) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) findIcon(v.getChildAt(i), kind)?.let { return it }
+        return null
+    }
+
+    private fun event(action: Int, x: Float, y: Float, down: Long): MotionEvent =
+        MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+
     private fun tap(view: View, x: Float, y: Float) {
         val t = SystemClock.uptimeMillis()
-        val e = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0)
-        view.dispatchTouchEvent(e)
-        e.recycle()
+        view.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, x, y, t))
+        view.dispatchTouchEvent(event(MotionEvent.ACTION_UP, x, y, t))
+    }
+
+    private fun drag(view: View, x: Float, y: Float, dx: Float, dy: Float) {
+        val t = SystemClock.uptimeMillis()
+        view.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, x, y, t))
+        for (i in 1..6) {
+            idle(16)
+            view.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, x + dx * i / 6, y + dy * i / 6, t))
+        }
+        view.dispatchTouchEvent(event(MotionEvent.ACTION_UP, x + dx, y + dy, t))
     }
 
     /** Plays the current level to the end; taps one blocked arrow first to exercise bumping. */
-    private fun solve(root: View, game: GameView, shotPrefix: String?): Int {
+    private fun solve(root: View, game: GameView, shotPrefix: String?) {
         val board = game.boardForTest!!
-        var taps = 0
         val blocked = board.level.arrows.indices.firstOrNull { board.alive[it] && !board.canExit(it) }
         if (blocked != null) {
             val (x, y) = game.cellCenterForTest(board.level.arrows[blocked].head)
             tap(game, x, y)
-            idle(120); root.draw(Canvas(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)))
-            if (shotPrefix != null) snap(root, "$shotPrefix-bump")
-            idle(1000)
+            play(root, 110)
+            if (shotPrefix != null) frame(root, "$shotPrefix-bump")
         }
-        var guard = 0
+        var taps = 0
         while (board.remaining > 0) {
             val free = board.freeArrows()
             assertTrue("stuck with ${board.remaining} arrows left", free.isNotEmpty())
             val a = free.first()
             val (x, y) = game.cellCenterForTest(board.level.arrows[a].head)
             tap(game, x, y)
-            taps++
             assertTrue("tap at head did not remove arrow", !board.alive[a])
-            if (shotPrefix != null && taps == 3) {
-                idle(90); snap(root, "$shotPrefix-sliding")
+            if (shotPrefix != null && ++taps == 4) {
+                play(root, 110); frame(root, "$shotPrefix-sliding")
             }
-            if (++guard > 500) error("too many taps")
+            if (taps > 500) error("too many taps")
         }
-        // Let the exit animations finish; drawing drives them.
-        repeat(20) { idle(200); snap(root, "_tmp"); }
-        return taps
+        play(root, 3000) // exit animations, ripple, then the win card
     }
 
     @Test
     fun menuLevelsAndPlaythrough() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         val root = activity.window.decorView
-        idle(500)
-        snap(root, "01-menu")
+        play(root, 2600) // let the background demo play a little
+        frame(root, "01-menu")
 
-        findText(root, "Levels")!!.performClick()
-        idle(500)
-        snap(root, "02-levels")
+        findText(root, "LEVELS")!!.performClick()
+        play(root, 400)
+        frame(root, "02-levels")
 
-        // Play level 1 through the menu, bump once, then solve it.
-        activity.onBackPressedDispatcherCompat()
-        idle(300)
-        findText(root, "Play")!!.performClick()
-        idle(1000)
-        snap(root, "03-level1")
+        @Suppress("DEPRECATION") activity.onBackPressed()
+        play(root, 300)
+        findText(root, "PLAY")!!.performClick()
+        play(root, 140)
+        frame(root, "03-level1-intro")
+        play(root, 900)
+        frame(root, "03-level1")
         var game = find(root, GameView::class.java)!!
         solve(root, game, "04-level1")
-        idle(500)
-        snap(root, "05-win")
-        assertNotNull("win card missing", findText(root, "Level 1 cleared"))
-        assertNotNull(findText(root, "Cleared with 1 bump"))
+        frame(root, "05-win")
+        assertNotNull("win card missing", findText(root, "Cleared"))
+        assertNotNull(findText(root, "1 bump"))
 
-        // Next level button goes to level 2.
-        findText(root, "Next level")!!.performClick()
-        idle(1000)
-        assertNotNull(findText(root, "Level 2"))
+        findText(root, "NEXT LEVEL")!!.performClick()
+        play(root, 1000)
+        assertNotNull(findText(root, "LEVEL 2"))
         assertEquals('1', Progress(activity).state(1))
+
+        // Hint glow.
+        findIcon(root, IconView.Kind.HINT)!!.performClick()
+        play(root, 300)
+        frame(root, "06-level2-hint")
 
         // A late, big level.
         activity.startLevel(750)
-        idle(1000)
-        snap(root, "06-level750")
+        play(root, 1600)
+        frame(root, "07-level750")
         game = find(root, GameView::class.java)!!
-        solve(root, game, "07-level750")
-        idle(500)
-        assertNotNull(findText(root, "Level 750 cleared"))
+        solve(root, game, "08-level750")
+        assertNotNull(findText(root, "Cleared"))
 
         activity.startLevel(49)
-        idle(1000)
-        snap(root, "08-level49")
+        play(root, 1200)
+        frame(root, "09-level49")
 
-        // Random huge board.
         activity.startRandom(LevelCatalog.RandomSize.HUGE)
-        idle(1000)
-        snap(root, "09-random-huge")
+        play(root, 1600)
+        frame(root, "10-random-huge")
         game = find(root, GameView::class.java)!!
         solve(root, game, null)
-        idle(500)
-        assertNotNull(findText(root, "New puzzle"))
-        File(shotDir, "_tmp.png").delete()
+        assertNotNull(findText(root, "NEW PUZZLE"))
     }
 
-    private fun MainActivity.onBackPressedDispatcherCompat() {
-        @Suppress("DEPRECATION") onBackPressed()
+    @Test
+    fun zoomPanAndTapsMapCorrectly() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val root = activity.window.decorView
+        activity.startLevel(900)
+        play(root, 1600)
+        val game = find(root, GameView::class.java)!!
+        val board = game.boardForTest!!
+        val fit = findIcon(root, IconView.Kind.FIT)!!
+        assertEquals(View.GONE, fit.visibility)
+
+        // Robolectric stubs out ScaleGestureDetector, so drive the same zoom path the pinch uses.
+        // Zoom around a free arrow so it stays under the "finger".
+        val target = board.freeArrows().first()
+        val (fx, fy) = game.cellCenterForTest(board.level.arrows[target].head)
+        game.zoomForTest(2.5f, fx, fy)
+        play(root, 100)
+        assertTrue("pinch did not zoom: ${game.zoomForTest}", game.zoomForTest > 1.5f)
+        assertEquals(View.VISIBLE, fit.visibility)
+        frame(root, "11-zoomed")
+
+        // A one-finger drag pans and never fires an arrow, even if it starts on one.
+        val free = target
+        val before = game.cellCenterForTest(board.level.arrows[free].head)
+        val (hx, hy) = before
+        val dx = if (hx < game.width / 2f) 120f else -120f
+        val dy = if (hy < game.height / 2f) 90f else -90f
+        drag(game, hx, hy, dx, dy)
+        play(root, 600)
+        assertTrue("drag fired an arrow", board.alive[free])
+        assertNotEquals("drag did not pan", before, game.cellCenterForTest(board.level.arrows[free].head))
+        frame(root, "12-panned")
+
+        // While zoomed and panned, a tap still hits the right arrow.
+        val visibleFree = board.freeArrows().first { a ->
+            val (x, y) = game.cellCenterForTest(board.level.arrows[a].head)
+            x in 10f..(game.width - 10f) && y in 10f..(game.height - 10f)
+        }
+        val (vx, vy) = game.cellCenterForTest(board.level.arrows[visibleFree].head)
+        val others = board.level.arrows.indices.count { board.alive[it] }
+        tap(game, vx, vy)
+        assertFalse("zoomed tap missed", board.alive[visibleFree])
+        assertEquals(others - 1, board.level.arrows.indices.count { board.alive[it] })
+
+        // Reset button returns to the whole board.
+        fit.performClick()
+        play(root, 500)
+        assertEquals(1f, game.zoomForTest, 0.001f)
+        assertEquals(View.GONE, fit.visibility)
     }
 }
