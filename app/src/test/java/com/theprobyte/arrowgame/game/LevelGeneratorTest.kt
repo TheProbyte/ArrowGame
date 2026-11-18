@@ -1,0 +1,55 @@
+package com.theprobyte.arrowgame.game
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LevelGeneratorTest {
+
+    @Test
+    fun everyCampaignLevelIsSolvableAndDense() {
+        var minFill = 1f
+        var totalDepth = 0
+        for (n in 1..LevelCatalog.COUNT) {
+            val level = LevelCatalog.level(n)
+            val board = Board(level)
+            assertTrue("level $n has no arrows", level.arrows.isNotEmpty())
+            assertTrue("level $n is not solvable", board.isSolvable())
+            val cells = level.mask.count { it }
+            val fill = level.arrows.sumOf { it.length }.toFloat() / cells
+            minFill = minOf(minFill, fill)
+            totalDepth += board.depth()
+            // Arrows never overlap and stay on the board shape.
+            val seen = HashSet<Int>()
+            for (a in level.arrows) for (c in a.cells) {
+                assertTrue("overlap in level $n", seen.add(c))
+                assertTrue("off-shape cell in level $n", level.mask[c])
+            }
+            if (n in listOf(1, 2, 3, 10, 50, 100, 250, 500, 750, 1000)) {
+                println("level $n: ${level.w}x${level.h} arrows=${level.arrows.size} fill=${"%.2f".format(fill)} depth=${board.depth()}")
+            }
+        }
+        println("min fill = $minFill, avg depth = ${totalDepth / LevelCatalog.COUNT.toFloat()}")
+        assertTrue("boards are too sparse: $minFill", minFill > 0.75f)
+    }
+
+    @Test
+    fun generationIsDeterministic() {
+        for (n in listOf(1, 37, 420, 999)) {
+            val a = LevelCatalog.level(n)
+            val b = LevelCatalog.level(n)
+            assertEquals(a.arrows.size, b.arrows.size)
+            a.arrows.zip(b.arrows).forEach { (x, y) ->
+                assertTrue(x.cells.contentEquals(y.cells))
+                assertEquals(x.dir, y.dir)
+            }
+        }
+    }
+
+    @Test
+    fun randomLevelsAreSolvable() {
+        for (size in LevelCatalog.RandomSize.entries) for (seed in 0L until 50L) {
+            assertTrue(Board(LevelCatalog.random(size, seed)).isSolvable())
+        }
+    }
+}

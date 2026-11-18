@@ -1,0 +1,42 @@
+# Arrow Unwind
+
+An Android arrow-escape puzzle. Every arrow is a winding line with an arrowhead.
+Tap an arrow and it slides along its own body and off the board, but only if
+nothing sits in the straight line ahead of its head. Clear the whole board to win.
+There are no lives and no failing: a blocked arrow just bumps and slides back.
+
+## Features
+- **1000 campaign levels**, generated from fixed seeds so they're identical on every
+  device. Boards grow from 3×3 to 12×18, arrows get longer and twistier,
+  and the solution chains get deeper. Some boards come in shapes (heart, ring, diamond,
+  cross, hourglass, arch, circle…).
+- **Random puzzles**: endless boards in Small / Medium / Large / Huge.
+- **Hints** (unlimited), restart, level select with ✓ solved and ★ perfect (no bumps).
+- Progress is saved on the device. Optional vibration.
+
+Every level is **guaranteed solvable**: the generator adds arrows one at a time, and each
+new arrow must have a clear escape line at the moment it's added, so removing them in
+reverse order always works. `LevelGeneratorTest` checks all 1000 levels.
+
+## Install
+Grab `ArrowUnwind.apk` from the **latest** release (built by GitHub Actions on every push)
+and open it on your phone. Allow "install unknown apps" for your browser if asked.
+
+## Build
+Requires JDK 17+ and the Android SDK (platform 35).
+
+```
+./gradlew testDebugUnitTest      # level generator + UI playthrough tests
+./gradlew assembleRelease        # app/build/outputs/apk/release/app-release.apk
+```
+
+`app/arrowgame-sideload.keystore` is a deliberately public signing key (password
+`android`) so local and CI builds can be installed over each other. Use your own
+private key before publishing to an app store.
+
+## Code map
+- `game/Model.kt`: arrows, levels, board rules (`Board.blocker`, greedy solver)
+- `game/LevelGenerator.kt`: solvable-by-construction generator and board shapes
+- `game/LevelCatalog.kt`: difficulty curve for the 1000 levels and random sizes
+- `GameView.kt`: rendering, slide/bump animations, touch handling
+- `MainActivity.kt`: menu, level select, random mode, win screen
