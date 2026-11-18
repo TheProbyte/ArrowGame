@@ -5,6 +5,8 @@ Tap an arrow and it slides along its own body and off the board, but only if
 nothing sits in the straight line ahead of its head. Clear the whole board to win.
 There are no lives and no failing: a blocked arrow just bumps and slides back.
 
+![Screenshots](docs/screenshots.png)
+
 ## Features
 - **1000 campaign levels**, generated from fixed seeds so they're identical on every
   device. Boards grow from 3×3 to 12×18, arrows get longer and twistier,
