@@ -10,4 +10,8 @@ object Palette {
     const val LINE_FAINT = 0x1FFFFFFF
     const val SCRIM = 0xE6000000.toInt()
     const val BUMP = 0xFFFF3B3B.toInt()
+    /** Soft gold, reserved for perfect clears. */
+    const val GOLD = 0xFFE9C46A.toInt()
+    /** Deeper gold for stars drawn on white. */
+    const val GOLD_DEEP = 0xFFB8862B.toInt()
 }

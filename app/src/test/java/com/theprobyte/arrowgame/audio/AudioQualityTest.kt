@@ -132,6 +132,50 @@ class AudioQualityTest {
     }
 
     @Test
+    fun everyTimbreAndFlourishIsClean() {
+        for (t in Synth.Timbre.entries) {
+            val s = Synth(sr)
+            val audio = render(3.0, s, listOf(
+                Event(0.05) { it.mallet(Synth.midiToHz(72f), 0.95f, 0f, 0.9f, timbre = t) },
+                Event(0.6) { it.mallet(Synth.midiToHz(84f), 0.95f, 0.4f, 0.9f, timbre = t, sustain = 1.9f, send = 0.65f) },
+            ))
+            check("timbre-${t.name.lowercase()}", audio, 0.003f, 0.15f)
+        }
+        val music = Music()
+        for (style in 0..3) {
+            music.start(99L + style, 60, progress = style / 3f, showcase = style == 3)
+            val notes = music.cadence(style)
+            val gap = music.cadenceSpacing(style)
+            val timbre = music.timbre
+            val s = Synth(sr)
+            val audio = render(4.0, s, listOf(Event(0.0) { syn ->
+                notes.forEachIndexed { i, m -> syn.mallet(Synth.midiToHz(m.toFloat()), 0.75f, 0f, 0.55f, 90f + i * gap, timbre) }
+                syn.glass(Synth.midiToHz((music.root + 36).toFloat()), 0.32f, 0.35f, 900f)
+            }))
+            check("flourish-$style", audio, 0.003f, 0.2f)
+            for (m in notes) assertTrue("flourish note out of key", ((m - music.root) % 12 + 12) % 12 in music.scale)
+        }
+    }
+
+    @Test
+    fun flowRunsWalkUpTheChordAndStayInKey() {
+        val music = Music()
+        for (seed in 0L until 30L) {
+            music.start(seed, 80, progress = (seed % 4) / 3f, showcase = seed % 7 == 0L)
+            var prev = music.escapeNote(0.5f, 1, 3, 0)
+            var rises = 0
+            for (i in 1..20) {
+                val m = music.escapeNote(0.5f, 1, 3, flow = i)
+                assertTrue("out of key", ((m - music.root) % 12 + 12) % 12 in music.scale)
+                assertTrue("repeated note in a run", m != prev)
+                if (m > prev) rises++
+                prev = m
+            }
+            assertTrue("a flow run should mostly climb ($rises/20)", rises >= 12)
+        }
+    }
+
+    @Test
     fun engineGoesIdleAfterSilence() {
         val s = Synth(sr)
         render(12.0, s, listOf(Event(0.0) { it.mallet(440f, 0.9f, 0f) }))

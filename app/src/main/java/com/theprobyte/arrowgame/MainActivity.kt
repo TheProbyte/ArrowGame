@@ -12,6 +12,9 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -30,6 +33,8 @@ import com.theprobyte.arrowgame.game.Level
 import com.theprobyte.arrowgame.game.LevelCatalog
 import com.theprobyte.arrowgame.game.LevelCatalog.RandomSize
 import com.theprobyte.arrowgame.ui.LineSlider
+import com.theprobyte.arrowgame.ui.Silhouettes
+import com.theprobyte.arrowgame.ui.StarView
 import com.theprobyte.arrowgame.ui.PillToggle
 import com.theprobyte.arrowgame.ui.StatusLine
 import com.theprobyte.arrowgame.ui.TileDrawable
@@ -193,10 +198,11 @@ class MainActivity : Activity() {
         col.addView(button("RANDOM PUZZLE") { showRandomMenu() }, wideParams())
         col.addView(button("SETTINGS") { showSettings(frame) }, wideParams())
         col.addView(space(), LinearLayout.LayoutParams(1, px(28)))
-        col.addView(text(
-            "${progress.solvedCount()} / ${LevelCatalog.COUNT} SOLVED     ★ ${progress.perfectCount()} PERFECT",
-            11f, Palette.TEXT_DIM, medium,
-        ).apply { gravity = Gravity.CENTER; letterSpacing = 0.2f })
+        val footer = "${progress.solvedCount()} / ${LevelCatalog.COUNT} SOLVED     ★ ${progress.perfectCount()} PERFECT"
+        col.addView(text("", 11f, Palette.TEXT_DIM, medium).apply {
+            text = goldStars(footer, Palette.GOLD)
+            gravity = Gravity.CENTER; letterSpacing = 0.2f
+        })
         frame.addView(col, FrameLayout.LayoutParams(-1, -1))
         setScreen(frame, null)
     }
@@ -217,7 +223,16 @@ class MainActivity : Activity() {
             setPadding(px(28), px(26), px(28), px(28))
             isClickable = true
         }
-        sheet.addView(text("SETTINGS", 13f, Palette.TEXT, medium).apply { letterSpacing = 0.3f; setPadding(0, 0, 0, px(14)) })
+        sheet.addView(text(settingsTitle(), 13f, Palette.TEXT, medium).apply {
+            letterSpacing = 0.3f; setPadding(0, 0, 0, px(14))
+            // Hidden: long-press shows a frame-time readout in the game, for tuning smoothness.
+            setOnLongClickListener {
+                progress.debugOverlay = !progress.debugOverlay
+                text = settingsTitle()
+                sfx.tap()
+                true
+            }
+        })
 
         fun label(t: String) = text(t, 15f, Palette.TEXT, light)
 
@@ -318,7 +333,8 @@ class MainActivity : Activity() {
                 val bg = tv.background as TileDrawable
                 val state = progress.state(n)
                 val unlocked = progress.isUnlocked(n)
-                tv.text = if (state == '2') "$n\n★" else "$n"
+                tv.text = if (state == '2') goldStars("$n\n★", Palette.GOLD_DEEP) else "$n"
+                bg.silhouette = if (state != '0') Silhouettes.forLevel(n) else null
                 when {
                     state != '0' -> {
                         tv.typeface = medium
@@ -522,6 +538,12 @@ class MainActivity : Activity() {
             tip.text = t ?: ""
             tip.visibility = if (t == null) View.INVISIBLE else View.VISIBLE
             game.reduceMotion = progress.reduceMotion
+            game.debugOverlay = progress.debugOverlay
+            game.levelProgress = when (m) {
+                is Mode.Campaign -> (m.level - 1) / (LevelCatalog.COUNT - 1f)
+                is Mode.Random -> m.size.ordinal / (RandomSize.entries.size - 1f)
+            }
+            game.showcase = m is Mode.Campaign && m.level % 25 == 0
         }
 
         /** Removes the win card and un-blurs the board. */
@@ -599,6 +621,11 @@ class MainActivity : Activity() {
             setPadding(px(28), px(32), px(28), px(24))
         }
         val perfect = bumps == 0
+        var star: StarView? = null
+        if (perfect) {
+            star = StarView(this)
+            card.addView(star, LinearLayout.LayoutParams(px(64), px(64)).apply { bottomMargin = px(6) })
+        }
         card.addView(text(
             if (mode is Mode.Campaign) "LEVEL ${mode.level}" else "RANDOM  ·  ${(mode as Mode.Random).size.label.uppercase()}",
             11f, Palette.TEXT_DIM, medium,
@@ -607,8 +634,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER; setPadding(0, px(6), 0, px(6))
         })
         card.addView(text(
-            if (perfect) "★   perfect, no bumps" else "$bumps bump" + if (bumps == 1) "" else "s",
-            14f, if (perfect) Palette.TEXT else Palette.TEXT_DIM,
+            if (perfect) "perfect, no bumps" else "$bumps bump" + if (bumps == 1) "" else "s",
+            14f, if (perfect) Palette.GOLD else Palette.TEXT_DIM,
         ).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, px(22)) })
 
         when (mode) {
@@ -644,10 +671,24 @@ class MainActivity : Activity() {
             child.animate().alpha(1f).translationY(0f).setStartDelay(120L + i * 55L).setDuration(300)
                 .setInterpolator(DecelerateInterpolator()).start()
         }
+        star?.play(if (reduce) 0L else 260L)
         onBack = { showMenu() }
     }
 
     // --------------------------------------------------------------- widgets
+
+    private fun settingsTitle() = if (progress.debugOverlay) "SETTINGS  ·  FRAME TIMES ON" else "SETTINGS"
+
+    /** Colours every ★ in [s] (stars are the one place gold appears). */
+    private fun goldStars(s: String, color: Int): CharSequence {
+        val sp = SpannableString(s)
+        var i = s.indexOf('★')
+        while (i >= 0) {
+            sp.setSpan(ForegroundColorSpan(color), i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            i = s.indexOf('★', i + 1)
+        }
+        return sp
+    }
 
     private fun px(v: Int) = (v * dp).toInt()
 

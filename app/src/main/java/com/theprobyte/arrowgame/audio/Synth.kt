@@ -20,6 +20,9 @@ class Synth(val sampleRate: Int) {
 
     enum class Kind { MALLET, GLASS, TOK, CLICK, AIR }
 
+    /** Instrument colours for the melody voice. */
+    enum class Timbre { KALIMBA, MARIMBA, MUSIC_BOX, BELL, FELT }
+
     /** Volume of all sound effects, 0..1. */
     var effectsGain = 0.8f
     /** Volume of the ambient pad, 0..1 (0 = off). */
@@ -124,20 +127,73 @@ class Synth(val sampleRate: Int) {
      * A soft mallet on a glass-kalimba tine: a warm fundamental with a detuned twin,
      * a few inharmonic overtones and a felt "touch" of filtered noise. [bright] 0..1.
      */
-    fun mallet(freq: Float, vel: Float, pan: Float, bright: Float = 0.6f, delayMs: Float = 0f) {
+    fun mallet(
+        freq: Float, vel: Float, pan: Float, bright: Float = 0.6f, delayMs: Float = 0f,
+        timbre: Timbre = Timbre.KALIMBA, sustain: Float = 1f, send: Float = 0.42f,
+    ) {
         val v = freeVoice()
-        start(v, Kind.MALLET, delayMs, pan, 0.42f)
-        val g = vel * 0.30f
+        start(v, Kind.MALLET, delayMs, pan, send)
         val b = bright.coerceIn(0f, 1f)
-        val len = 1.45f - 0.35f * b
-        v.attack = 0.0025f * sr
-        partial(v, freq, g, len)
-        partial(v, freq * 1.0021f, g * 0.38f, len * 0.9f)       // +3.6 cents twin: gentle beating
-        partial(v, freq * 2.01f, g * 0.13f * b, 0.42f)
-        partial(v, freq * 3.92f, g * 0.09f * b, 0.20f)
-        partial(v, freq * 5.43f, g * 0.05f * b, 0.11f)
-        partial(v, freq * 6.79f, g * 0.025f * b, 0.07f)
-        v.nAmp = g * (0.10f + 0.1f * b); v.nEnv = 1f; v.nDec = exp(-1f / (0.004f * sr)); v.nLpCoef = onePole(2600f)
+        val sus = sustain.coerceIn(0.3f, 3f)
+        when (timbre) {
+            Timbre.KALIMBA -> {
+                val g = vel * 0.30f
+                val len = (1.45f - 0.35f * b) * sus
+                v.attack = 0.0025f * sr
+                partial(v, freq, g, len)
+                partial(v, freq * 1.0021f, g * 0.38f, len * 0.9f)       // +3.6 cents twin: gentle beating
+                partial(v, freq * 2.01f, g * 0.13f * b, 0.42f * sus)
+                partial(v, freq * 3.92f, g * 0.09f * b, 0.20f)
+                partial(v, freq * 5.43f, g * 0.05f * b, 0.11f)
+                partial(v, freq * 6.79f, g * 0.025f * b, 0.07f)
+                noise(v, g * (0.10f + 0.1f * b), 0.004f, 2600f)
+            }
+            Timbre.MARIMBA -> { // warm wooden bar: strong fundamental, tuned overtone at ~4x
+                val g = vel * 0.34f
+                v.attack = 0.002f * sr
+                partial(v, freq, g, 0.62f * sus)
+                partial(v, freq * 1.0012f, g * 0.25f, 0.55f * sus)
+                partial(v, freq * 3.93f, g * 0.22f * b, 0.13f)
+                partial(v, freq * 9.2f, g * 0.05f * b, 0.035f)
+                noise(v, g * 0.16f, 0.006f, 1200f)
+            }
+            Timbre.MUSIC_BOX -> { // small bright comb tines, an octave up
+                val f = freq * 2f
+                val g = vel * 0.22f
+                v.attack = 0.001f * sr
+                partial(v, f, g, 0.95f * sus)
+                partial(v, f * 2.0f, g * 0.28f * (0.5f + b), 0.40f)
+                partial(v, f * 3.0f, g * 0.11f * b, 0.24f)
+                partial(v, f * 4.07f, g * 0.07f * b, 0.14f)
+                partial(v, f * 5.9f, g * 0.035f * b, 0.08f)
+                noise(v, g * 0.06f, 0.002f, 5000f)
+            }
+            Timbre.BELL -> { // soft glass bell, long ring
+                val g = vel * 0.24f
+                v.attack = 0.004f * sr
+                partial(v, freq, g, 1.9f * sus)
+                partial(v, freq * 1.002f, g * 0.30f, 1.6f * sus)
+                partial(v, freq * 2.0f, g * 0.22f, 0.95f)
+                partial(v, freq * 2.76f, g * 0.26f * b, 0.75f)
+                partial(v, freq * 5.4f, g * 0.08f * b, 0.32f)
+                noise(v, g * 0.05f, 0.003f, 3000f)
+            }
+            Timbre.FELT -> { // felt piano: soft hammer on a warm string
+                val g = vel * 0.26f
+                v.attack = 0.006f * sr
+                partial(v, freq, g, 1.25f * sus)
+                partial(v, freq * 0.998f, g * 0.30f, 1.1f * sus)
+                partial(v, freq * 2f, g * 0.42f * (0.5f + b * 0.5f), 0.70f)
+                partial(v, freq * 3f, g * 0.18f * b, 0.45f)
+                partial(v, freq * 4f, g * 0.09f * b, 0.30f)
+                partial(v, freq * 5f, g * 0.045f * b, 0.20f)
+                noise(v, g * 0.12f, 0.008f, 900f)
+            }
+        }
+    }
+
+    private fun noise(v: Voice, amp: Float, decaySec: Float, lowpassHz: Float) {
+        v.nAmp = amp; v.nEnv = 1f; v.nDec = exp(-1f / (decaySec * sr)); v.nLpCoef = onePole(lowpassHz)
     }
 
     /** A bell-like glass tone (hints, cadences). */

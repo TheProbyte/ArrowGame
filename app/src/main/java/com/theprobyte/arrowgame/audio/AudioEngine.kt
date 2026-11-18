@@ -6,7 +6,6 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Process
-import android.os.SystemClock
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -137,15 +136,15 @@ class AudioEngine(context: Context) {
             }
 
             var t = track
-            if (t == null && SystemClock.uptimeMillis() - failedAt > 3000) {
+            if (t == null && wallMs() - failedAt > 3000) {
                 t = openTrack()
                 track = t
-                if (t == null) failedAt = SystemClock.uptimeMillis()
+                if (t == null) failedAt = wallMs()
             }
             synth.render(buf, frames)
             if (t == null) {
                 // No output available right now: keep time moving, try again later.
-                SystemClock.sleep((frames * 1000L / sampleRate).coerceAtLeast(1))
+                sleepMs((frames * 1000L / sampleRate).coerceAtLeast(1))
                 continue
             }
             try {
@@ -168,13 +167,20 @@ class AudioEngine(context: Context) {
                 closeTrack()
                 continue
             }
-            if (aheadStart == 0L) { aheadStart = SystemClock.uptimeMillis(); written = 0L }
+            if (aheadStart == 0L) { aheadStart = wallMs(); written = 0L }
             written += frames
             val audioMs = written * 1000L / sampleRate
-            val wallMs = SystemClock.uptimeMillis() - aheadStart
-            if (audioMs - wallMs > 120) SystemClock.sleep(audioMs - wallMs - 100)
+            val elapsed = wallMs() - aheadStart
+            if (audioMs - elapsed > 120) sleepMs(audioMs - elapsed - 100)
         }
         closeTrack()
+    }
+
+    // Real wall-clock time for pacing (not the UI clock, which tests may drive).
+    private fun wallMs() = System.nanoTime() / 1_000_000L
+
+    private fun sleepMs(ms: Long) {
+        try { Thread.sleep(ms) } catch (_: InterruptedException) {}
     }
 
     private companion object {

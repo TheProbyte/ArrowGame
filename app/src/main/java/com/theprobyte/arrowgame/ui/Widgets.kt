@@ -205,6 +205,9 @@ class TileDrawable(private val density: Float) : Drawable() {
     var fill = 0f
         set(v) { field = v; invalidateSelf() }
     var stroke = 0
+    /** Optional tiny silhouette of the level's board shape (unit width, see [Silhouettes]). */
+    var silhouette: Silhouettes.Shape? = null
+        set(v) { field = v; invalidateSelf() }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = RectF()
     private val clip = Path()
@@ -234,10 +237,116 @@ class TileDrawable(private val density: Float) : Drawable() {
                 c.restore()
             }
         }
+        val sil = silhouette
+        if (sil != null && fill > 0.5f) {
+            // the board's shape, very faint behind the number
+            val box = minOf(r.width() / 1f, r.height() / sil.aspect) * 0.78f
+            val w = box
+            val h = box * sil.aspect
+            c.save()
+            c.translate(r.centerX() - w / 2f, r.centerY() - h / 2f)
+            c.scale(w, w)
+            p.style = Paint.Style.FILL
+            p.color = Palette.BG
+            p.alpha = (((fill - 0.5f) * 2f).coerceIn(0f, 1f) * 30).toInt()
+            c.drawPath(sil.path, p)
+            p.alpha = 255
+            c.restore()
+        }
     }
 
     override fun setAlpha(alpha: Int) {}
     override fun setColorFilter(colorFilter: ColorFilter?) {}
     @Deprecated("Deprecated in Java")
     override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+
+/** Tiny silhouettes of board shapes for the level grid, cached per level shape. */
+object Silhouettes {
+    class Shape(val path: Path, val aspect: Float)
+
+    private val cache = HashMap<String, Shape?>()
+
+    /** Null for plain rectangular boards (nothing interesting to show). */
+    fun forLevel(level: Int): Shape? {
+        val spec = com.theprobyte.arrowgame.game.LevelCatalog.spec(level)
+        if (spec.shape == com.theprobyte.arrowgame.game.Shape.RECT) return null
+        val aspect = spec.h / spec.w.toFloat()
+        val key = "${spec.shape}-${(aspect * 20).toInt()}"
+        return cache.getOrPut(key) {
+            val cols = 14
+            val rows = (cols * aspect).toInt().coerceAtLeast(1)
+            val mask = com.theprobyte.arrowgame.game.Shapes.mask(spec.shape, cols, rows)
+            val path = Path()
+            val cell = 1f / cols
+            for (y in 0 until rows) for (x in 0 until cols) {
+                if (!mask[y * cols + x]) continue
+                path.addRect(x * cell, y * cell, (x + 1) * cell, (y + 1) * cell, Path.Direction.CW)
+            }
+            Shape(path, rows / cols.toFloat())
+        }
+    }
+}
+
+/**
+ * A five-pointed star that draws its outline, then fills softly, in gold. Used on the
+ * win card for perfect clears.
+ */
+class StarView(context: Context) : View(context) {
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
+        color = Palette.GOLD; strokeWidth = 2f * context.dp
+    }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.GOLD }
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; color = Palette.GOLD; strokeWidth = 7f * context.dp
+    }
+    private val star = Path()
+    private val part = Path()
+    private val measure = android.graphics.PathMeasure()
+    private var start = 0L
+    private var length = 0f
+
+    fun play(delayMs: Long) {
+        start = SystemClock.uptimeMillis() + delayMs
+        invalidate()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        star.rewind()
+        val cx = w / 2f
+        val cy = h / 2f + h * 0.03f
+        val outer = minOf(w, h) * 0.44f
+        val inner = outer * 0.45f
+        for (i in 0 until 10) {
+            val r = if (i % 2 == 0) outer else inner
+            val a = -Math.PI / 2 + i * Math.PI / 5
+            val x = cx + (r * Math.cos(a)).toFloat()
+            val y = cy + (r * Math.sin(a)).toFloat()
+            if (i == 0) star.moveTo(x, y) else star.lineTo(x, y)
+        }
+        star.close()
+        measure.setPath(star, true)
+        length = measure.length
+    }
+
+    override fun onDraw(c: Canvas) {
+        if (start == 0L) return
+        val t = (SystemClock.uptimeMillis() - start) / 1000f
+        if (t < 0f) { postInvalidateOnAnimation(); return }
+        val trace = (t / 0.7f).coerceIn(0f, 1f)
+        val eased = 1f - (1f - trace) * (1f - trace) * (1f - trace)
+        part.rewind()
+        measure.getSegment(0f, length * eased, part, true)
+        val fillK = ((t - 0.55f) / 0.5f).coerceIn(0f, 1f)
+        if (fillK > 0f) {
+            glow.alpha = (fillK * 40).toInt()
+            c.drawPath(star, glow)
+            fill.alpha = (fillK * 235).toInt()
+            c.drawPath(star, fill)
+        }
+        c.drawPath(part, stroke)
+        if (trace < 1f || fillK < 1f) postInvalidateOnAnimation()
+    }
 }

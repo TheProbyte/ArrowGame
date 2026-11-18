@@ -336,4 +336,87 @@ class UiPlaythroughTest {
         frame(root, "22-random-giant")
         assertTrue(find(root, GameView::class.java)!!.boardForTest!!.level.w >= 40)
     }
+
+    private fun tapArrow(game: GameView, a: Int) {
+        val b = game.boardForTest!!
+        val (x, y) = game.cellCenterForTest(b.level.arrows[a].head)
+        tap(game, x, y)
+    }
+
+    @Test
+    fun satisfactionEffects() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get().also { act = it }
+        val root = activity.window.decorView
+
+        // Cascade shimmer + flow trails on a mid-size board.
+        activity.startLevel(40)
+        play(root, 1600)
+        var game = find(root, GameView::class.java)!!
+        var board = game.boardForTest!!
+        var guard = 0
+        while (board.freedCount == 0 && board.remaining > 5 && guard++ < 200) {
+            tapArrow(game, board.freeArrows().first())
+            play(root, 30)
+        }
+        play(root, 160)
+        frame(root, "30-cascade-shimmer")
+        repeat(4) { tapArrow(game, board.freeArrows().first()); idle(90) }
+        play(root, 120)
+        frame(root, "31-flow-trails")
+
+        // The last arrow leaves in slow motion; the clear finish follows.
+        while (board.remaining > 1) { tapArrow(game, board.freeArrows().first()); idle(16) }
+        play(root, 1200)
+        tapArrow(game, board.freeArrows().first())
+        play(root, 220)
+        frame(root, "32-last-arrow")
+        play(root, 900)
+        frame(root, "33-clear-finish")
+        play(root, 1500)
+
+        // Off-screen pointers when only a few remain on a zoomed big board.
+        activity.startLevel(100)
+        play(root, 1800)
+        game = find(root, GameView::class.java)!!
+        board = game.boardForTest!!
+        while (board.remaining > 8) { tapArrow(game, board.freeArrows().first()); idle(10) }
+        play(root, 1500)
+        val (cx0, cy0) = game.cellCenterForTest(0)
+        game.zoomForTest(5f, cx0, cy0)
+        play(root, 300)
+        frame(root, "34-offscreen-pointers")
+
+        // Culling: deep in a huge board only a few chunks are drawn.
+        activity.startLevel(1000)
+        play(root, 2000)
+        game = find(root, GameView::class.java)!!
+        game.zoomForTest(6f, game.width / 2f, game.height / 2f)
+        play(root, 200)
+        assertTrue(
+            "culling: ${game.visibleChunksForTest}/${game.totalChunksForTest} chunks drawn",
+            game.visibleChunksForTest * 4 < game.totalChunksForTest,
+        )
+
+        // A perfect clear: golden star on the win card.
+        activity.startLevel(3)
+        play(root, 1400)
+        game = find(root, GameView::class.java)!!
+        board = game.boardForTest!!
+        while (board.remaining > 0) { tapArrow(game, board.freeArrows().first()); idle(16) }
+        play(root, 3200)
+        assertNotNull(findText(root, "perfect, no bumps"))
+        assertNotNull(find(root, com.theprobyte.arrowgame.ui.StarView::class.java))
+        frame(root, "35-perfect-gold-star")
+
+        // A solved showcase level shows its silhouette in the grid.
+        activity.startLevel(25)
+        play(root, 1800)
+        game = find(root, GameView::class.java)!!
+        board = game.boardForTest!!
+        while (board.remaining > 0) { tapArrow(game, board.freeArrows().first()); idle(8) }
+        play(root, 3000)
+        findIcon(root, IconView.Kind.BACK)!!.performClick()
+        play(root, 1500)
+        frame(root, "36-grid-silhouettes")
+    }
 }

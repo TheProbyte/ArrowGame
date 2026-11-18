@@ -42,6 +42,10 @@ class Progress(context: Context) {
         get() = prefs.getFloat("ambienceVolume", 0f)
         set(v) = prefs.edit().putFloat("ambienceVolume", v).apply()
 
+    var debugOverlay: Boolean
+        get() = prefs.getBoolean("debugOverlay", false)
+        set(v) = prefs.edit().putBoolean("debugOverlay", v).apply()
+
     var reduceMotion: Boolean
         get() = prefs.getBoolean("reduceMotion", false)
         set(v) = prefs.edit().putBoolean("reduceMotion", v).apply()

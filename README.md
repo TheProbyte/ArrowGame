@@ -40,12 +40,30 @@ There are no lives and no failing: a blocked arrow just bumps and slides back.
   - Sounds are placed left or right where they happen.
   - Optional ambience pad, off by default. It stays silent if you're already playing music.
   - Previews are in [`docs/audio`](docs/audio).
+- **Satisfaction:**
+  - Arrows unblocked by an escape glint, and quick runs build a "flow" (notes walk up
+    the chord, trails lengthen).
+  - The last arrow leaves in slow motion with a held note.
+  - Long arrows roll out with a soft haptic texture, and emptied areas of the board
+    pulse once.
+  - Free arrows breathe faintly after a quiet spell.
+  - Edge pointers show off-screen arrows when only a few remain, and the fit button
+    frames what's left.
+  - Clears finish with a ripple, spiral, wave or shape-outline trace, each with its own
+    musical flourish.
+  - Perfect clears earn a golden star, and solved levels show their shape's silhouette
+    in the grid.
+- **More sound:** five melody instruments (kalimba, marimba, music box, bell, felt
+  piano), with chord colours that deepen through the campaign.
 - **Settings:** effects and ambience volume, vibration (with haptics composed from the
   vibrator's primitives on Android 12+), and **Reduce motion**. The system "remove
   animations" setting is honoured too.
-- **Smoothness:** the draw loop doesn't allocate. Idle arrows are cached in a static
-  render layer, timing follows the display's frame clock, and the game asks for the
-  panel's high refresh rate.
+- **Smoothness:**
+  - The board is drawn in chunks (merged paths and batched dots), and only chunks on
+    screen are drawn.
+  - While zooming a big board, a pre-rendered texture is used.
+  - Unblocked arrows are tracked incrementally, and the draw loop doesn't allocate.
+  - A frame-time readout is available: long-press the Settings title.
 - Progress is saved on the device.
 
 Every level is **guaranteed solvable**: the generator adds arrows one at a time, and each
@@ -75,6 +93,7 @@ private key before publishing to an app store.
 - `GameView.kt`: rendering, animations, touch handling
 - `render/ArrowShape.kt`: rounded, arc-length-parameterised arrow geometry
 - `render/Camera.kt`: zoom/pan physics (springs, rubber-band, fling)
+- `render/BoardLayer.kt`: chunked, culled board rendering and the zoom texture
 - `audio/Synth.kt`, `audio/Music.kt`, `audio/AudioEngine.kt`: synthesizer, music system, AudioTrack output
 - `Sfx.kt`, `Haptics.kt`: game events to sound and vibration
 - `ui/Widgets.kt`: slider, toggle, rolling status line, level tiles

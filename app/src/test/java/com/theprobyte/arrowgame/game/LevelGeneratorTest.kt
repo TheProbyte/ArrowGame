@@ -74,4 +74,25 @@ class LevelGeneratorTest {
         // showcase levels are shaped
         for (n in listOf(25, 50, 75, 100, 500, 1000)) assertTrue("level $n should be a shape", LevelCatalog.spec(n).shape != Shape.RECT)
     }
+
+    @Test
+    fun incrementalFreeSetMatchesBruteForce() {
+        for (n in listOf(1, 7, 40, 120, 333, 1000)) {
+            val level = LevelCatalog.level(n)
+            val b = Board(level)
+            val rnd = kotlin.random.Random(n)
+            while (b.remaining > 0) {
+                for (a in level.arrows.indices) {
+                    assertEquals("level $n arrow $a", b.alive[a] && b.blocker(a) == null, b.canExit(a))
+                }
+                val free = b.freeArrows()
+                val pick = free[rnd.nextInt(free.size)]
+                val before = level.arrows.indices.filter { b.canExit(it) }.toSet()
+                b.remove(pick)
+                val after = level.arrows.indices.filter { b.canExit(it) }.toSet()
+                val freedNow = (0 until b.freedCount).map { b.freed[it] }.toSet()
+                assertEquals("freed list on level $n", after - before, freedNow)
+            }
+        }
+    }
 }

@@ -1,5 +1,11 @@
 # Arrow Unwind: the next 10× in satisfaction
 
+> **Status:** implemented, except the parts left out on request: the mini-map (C1), the
+> unwind replay and gallery (D1, D5, F4), the daily board and Zen mode (E).
+> - "Frame remaining" (C3/C4) lives on the fit button rather than a two-finger gesture.
+> - Perfect clears got a *golden* star, the one other colour besides the bump red.
+> - The frame-time readout is toggled by long-pressing the Settings title.
+
 The core stays exactly as it is: tap an arrow, it leaves if its path is clear, clear the
 board. No lives, no timers, no currencies. Everything here makes that loop *feel*
 better: smoother, more rewarding to watch, easier to navigate on huge boards. Same

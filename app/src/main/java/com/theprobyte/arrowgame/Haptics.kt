@@ -30,11 +30,22 @@ class Haptics(context: Context) {
     private val thud = supports(VibrationEffect.Composition.PRIMITIVE_THUD)
     private val tick = supports(VibrationEffect.Composition.PRIMITIVE_TICK)
 
-    /** An arrow escaped. */
-    fun escape(view: View) {
+    /**
+     * An arrow escaped. [strength] 0..1 grows with a flow run; long arrows roll out with
+     * a soft texture of ticks; the last arrow lands with a deeper thud.
+     */
+    fun escape(view: View, strength: Float = 0f, length: Int = 2, last: Boolean = false) {
         if (!enabled) return
-        if (lowTick) compose { addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.6f) }
-        else view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        if (lowTick) compose {
+            addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, (0.45f + 0.35f * strength).coerceAtMost(1f))
+            if (length >= 6) {
+                repeat(minOf(5, length / 2)) { addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.22f, 28) }
+            }
+            if (last) {
+                if (thud) addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.55f, 60)
+                if (tick) addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.7f, 90)
+            }
+        } else view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
 
     /** A sliding arrow hit its blocker. */

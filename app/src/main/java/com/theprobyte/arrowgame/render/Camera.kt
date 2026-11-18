@@ -144,6 +144,26 @@ class Camera {
 
     fun reset() = settleTo(1f, viewW / 2f, viewH / 2f)
 
+    /** Springs so that world point (wx, wy) sits in the middle of the view at zoom [z]. */
+    fun settleToCenter(z: Float, wx: Float, wy: Float) {
+        val nz = z.coerceIn(1f, maxZoom)
+        target[0] = nz
+        clampPan(nz, viewW / 2f - wx * nz, viewH / 2f - wy * nz, target)
+        vz = 0f; vtx = 0f; vty = 0f
+        mode = Mode.SETTLE
+    }
+
+    /** Zoom that fits a world rectangle (with [margin]) into the view. */
+    fun zoomToFit(w: Float, h: Float, margin: Float): Float =
+        min(viewW / (w + 2 * margin), viewH / (h + 2 * margin)).coerceIn(1f, maxZoom)
+
+    /** True if world point (wx, wy) is on screen, at least [inset] px from the edges. */
+    fun isVisible(wx: Float, wy: Float, inset: Float): Boolean {
+        val sx = wx * zoom + tx
+        val sy = wy * zoom + ty
+        return sx >= inset && sx <= viewW - inset && sy >= inset && sy <= viewH - inset
+    }
+
     /** Immediately zooms around a point (clamped, no animation). */
     fun zoomAroundNow(z: Float, fx: Float, fy: Float) {
         val nz = z.coerceIn(1f, maxZoom)
