@@ -52,4 +52,26 @@ class LevelGeneratorTest {
             assertTrue(Board(LevelCatalog.random(size, seed)).isSolvable())
         }
     }
+
+    @Test
+    fun everyShapeKeepsItsFormOnBigBoards() {
+        for (shape in Shape.entries) {
+            val m = Shapes.mask(shape, 40, 56)
+            val frac = m.count { it } / m.size.toFloat()
+            if (shape == Shape.RECT) assertEquals(1f, frac, 0f)
+            else assertTrue("$shape fell back to a rectangle ($frac)", frac < 0.95f)
+        }
+    }
+
+    @Test
+    fun difficultyScalesFast() {
+        val l10 = LevelCatalog.spec(10)
+        val l1000 = LevelCatalog.level(1000)
+        assertTrue("level 10 should already be decently big: ${l10.w}x${l10.h}", l10.w * l10.h >= 150)
+        assertTrue("level 1000 should be enormous: ${l1000.w}x${l1000.h}", l1000.w * l1000.h >= 2500)
+        assertTrue("level 1000 should have hundreds of arrows: ${l1000.arrows.size}", l1000.arrows.size >= 400)
+        assertTrue(Board(l1000).depth() >= 30)
+        // showcase levels are shaped
+        for (n in listOf(25, 50, 75, 100, 500, 1000)) assertTrue("level $n should be a shape", LevelCatalog.spec(n).shape != Shape.RECT)
+    }
 }

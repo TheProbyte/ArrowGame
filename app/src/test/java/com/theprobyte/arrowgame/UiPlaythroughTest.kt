@@ -33,7 +33,17 @@ class UiPlaythroughTest {
     private val shotDir: File? = System.getProperty("arrowgame.shots")?.let { File(it).apply { mkdirs() } }
     private var scratch: Bitmap? = null
 
-    private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+    private var act: MainActivity? = null
+
+    /** Advances the main looper; first lets any background level generation finish. */
+    private fun idle(ms: Long) {
+        val deadline = System.currentTimeMillis() + 20_000
+        while (act?.isLoadingForTest == true && System.currentTimeMillis() < deadline) {
+            Thread.sleep(2)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+    }
 
     /** Draws the screen (which drives time-based animations) and optionally saves it. */
     private fun frame(root: View, name: String? = null) {
@@ -119,7 +129,7 @@ class UiPlaythroughTest {
 
     @Test
     fun menuLevelsAndPlaythrough() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get().also { act = it }
         val root = activity.window.decorView
         play(root, 2600) // let the background demo play a little
         frame(root, "01-menu")
@@ -173,7 +183,7 @@ class UiPlaythroughTest {
 
     @Test
     fun zoomPanAndTapsMapCorrectly() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get().also { act = it }
         val root = activity.window.decorView
         activity.startLevel(900)
         play(root, 1600)
@@ -238,7 +248,7 @@ class UiPlaythroughTest {
 
     @Test
     fun longPressPreviewDoubleTapZoomAndRubberBand() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get().also { act = it }
         val root = activity.window.decorView
         activity.startLevel(300)
         play(root, 1600)
@@ -275,7 +285,7 @@ class UiPlaythroughTest {
 
     @Test
     fun settingsSheetAndLevelTransition() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get().also { act = it }
         val root = activity.window.decorView
         play(root, 600)
         findText(root, "SETTINGS")!!.performClick()
@@ -295,5 +305,35 @@ class UiPlaythroughTest {
         frame(root, "16-next-level-morph")
         play(root, 1200)
         assertNotNull(findText(root, "LEVEL 2"))
+    }
+
+    @Test
+    fun bigBoardsRenderAndStayPlayableAtDeepZoom() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get().also { act = it }
+        val root = activity.window.decorView
+        for (n in listOf(10, 25, 100, 1000)) {
+            activity.startLevel(n)
+            play(root, 1800)
+            frame(root, "20-level$n")
+        }
+        val game = find(root, GameView::class.java)!!
+        val board = game.boardForTest!!
+        assertTrue("level 1000 should be huge: ${board.level.w}x${board.level.h}", board.level.w >= 45)
+        assertTrue("deep zoom available: ${game.maxZoomForTest}", game.maxZoomForTest >= 10f)
+        // Zoom all the way in on a free arrow and tap it there.
+        val target = board.freeArrows().first()
+        val (fx, fy) = game.cellCenterForTest(board.level.arrows[target].head)
+        game.zoomForTest(100f, fx, fy)
+        play(root, 300)
+        frame(root, "21-level1000-deep-zoom")
+        val (x, y) = game.cellCenterForTest(board.level.arrows[target].head)
+        tap(game, x, y)
+        assertFalse("tap at deep zoom missed", board.alive[target])
+        play(root, 600)
+
+        activity.startRandom(LevelCatalog.RandomSize.GIANT)
+        play(root, 1800)
+        frame(root, "22-random-giant")
+        assertTrue(find(root, GameView::class.java)!!.boardForTest!!.level.w >= 40)
     }
 }

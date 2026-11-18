@@ -138,6 +138,7 @@ class GameView(context: Context) : View(context) {
     private var recordedVersion = -1
     private var recordedOpt = -1f
     private var recordedHw = false
+    private var lastRecordAt = 0L
     private var lastFrameZoom = 1f
     private val picture = Picture()
     private var node: RenderNode? = null
@@ -284,7 +285,8 @@ class GameView(context: Context) : View(context) {
         cell = min(cell, 72 * density)
         ox = (width - cell * l.w) / 2f
         oy = (height - cell * l.h) / 2f
-        val maxZ = max(2f, min(6f, 150 * density / cell))
+        // Zoom until a cell is ~110dp: deep enough to tap comfortably on the biggest boards.
+        val maxZ = max(2f, min(14f, 110 * density / cell))
         camera.layout(width.toFloat(), height.toFloat(), ox, oy, cell * l.w, cell * l.h, pad, maxZ)
 
         // Geometry: rounded centre lines and cached full-body paths.
@@ -673,16 +675,23 @@ class GameView(context: Context) : View(context) {
         }
 
         // ---- static layer (dots + idle arrows)
-        val direct = introActive || morphActive || rippleActive || abs(zoom - lastFrameZoom) > 1e-5f
+        // Small boards redraw live while zooming (line weights follow the zoom smoothly);
+        // big boards reuse the cached layer and re-record it a few times a second.
+        val zooming = abs(zoom - lastFrameZoom) > 1e-5f
+        val direct = introActive || morphActive || rippleActive || (zooming && n <= 180)
         lastFrameZoom = zoom
         if (direct) {
             drawStatic(canvas, l, b, now, lineW, headOpt, introT, rippleT, intro = introActive, live = true)
         } else {
             val hw = canvas.isHardwareAccelerated
-            if (recordedVersion != staticVersion || recordedOpt != opt || recordedHw != hw) {
+            val contentStale = recordedVersion != staticVersion || recordedHw != hw
+            if (contentStale || (recordedOpt != opt && (!zooming || now - lastRecordAt > 120))) {
                 record(l, b, now, lineW, headOpt, opt, hw)
+                lastRecordAt = now
             }
             drawRecorded(canvas)
+            // Drew a layer recorded at a slightly different zoom: come back to refresh it.
+            if (recordedOpt != opt) animating = true
         }
 
         // ---- long-press preview: escape guide and the first blocker
@@ -883,7 +892,8 @@ class GameView(context: Context) : View(context) {
         val centerX = ox + l.w * cell / 2f
         val centerY = oy + l.h * cell / 2f
         val maxR = max(1f, hypot(l.w * cell / 2f, l.h * cell / 2f))
-        val rippleR = rippleT * 15f * cell
+        // The ripple crosses even the biggest board in about a second.
+        val rippleR = rippleT * max(15f, max(l.w, l.h) * 1.1f) * cell
         val rippleFade = (1f - rippleT / 1.3f).coerceIn(0f, 1f)
         val baseR = cell * 0.055f * camera.zoom.pow(-0.5f)
         val morphK = if (live && morphStart >= 0) easeInOutCubic(((now - morphStart) / 520f).coerceIn(0f, 1f)) else 1f

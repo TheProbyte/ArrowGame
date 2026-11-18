@@ -8,11 +8,15 @@ There are no lives and no failing: a blocked arrow just bumps and slides back.
 ![Screenshots](docs/screenshots.png)
 
 ## Features
-- **1000 campaign levels**, generated from fixed seeds so they're identical on every
-  device. Boards grow from 3×3 to 12×18, arrows get longer and twistier,
-  and the solution chains get deeper. Some boards come in shapes (heart, ring, diamond,
-  cross, hourglass, arch, circle…).
-- **Random puzzles**: endless boards in Small / Medium / Large / Huge.
+- **1000 campaign levels** that ramp up fast, generated from fixed seeds so they're
+  identical on every device:
+  - Tiny tutorial boards for levels 1–5, ~13×18 by level 10, ~26×36 by level 100 and
+    ~43×56 by level 500.
+  - The finale is a 56×78 board with ~880 arrows.
+  - Sizes swell towards every tenth level, and every 25th level is a big showcase shape
+    (star, heart, hexagon, frame, windows, beads, arrow, wave…).
+  - Boards are generated off the UI thread, and the next level is prepared in advance.
+- **Random puzzles**: endless boards in Small (9×13) up to Giant (44×62), often in shapes.
 - **Look:** white lines on true black, with rounded bends and sleek chevron heads.
   The only colour is a brief red glow on the arrow that blocked you.
 - **Motion:**
@@ -26,7 +30,7 @@ There are no lives and no failing: a blocked arrow just bumps and slides back.
 - **Hints and preview:** the hint is a travelling light that runs along the arrow and
   out along its escape path. Press and hold any arrow to preview its path and see
   what blocks it.
-- **Zoom:** pinch (up to ~6×), double-tap empty space, or drag with one finger. Springs,
+- **Zoom:** pinch (up to 14× on the biggest boards), double-tap empty space, or drag with one finger. Springs,
   rubber-banding and momentum give it a physical feel, and a reset button appears while
   zoomed. Arrows fire when you lift your finger and highlight the moment you touch them.
 - **Sound:** a live synthesizer (`audio/`) with soft mallet notes, a wooden "tok" for

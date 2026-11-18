@@ -1,9 +1,17 @@
 package com.theprobyte.arrowgame.game
 
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.random.Random
 
-enum class Shape { RECT, DIAMOND, CIRCLE, SQUIRCLE, HEART, CROSS, HOURGLASS, RING, ARCH }
+enum class Shape {
+    RECT, DIAMOND, CIRCLE, SQUIRCLE, HEART, CROSS, HOURGLASS, RING, ARCH,
+    // Shapes that need a big board to read well.
+    STAR, HEXAGON, FRAME, WINDOWS, BEADS, ARROW, WAVE;
+
+    /** True for shapes that only look right with plenty of cells. */
+    val detailed get() = ordinal >= STAR.ordinal || this == HEART
+}
 
 data class LevelSpec(
     val seed: Long,
@@ -46,9 +54,33 @@ object Shapes {
                 Shape.HOURGLASS -> abs(nx) <= abs(ny) * 0.85 + 0.32
                 Shape.RING -> r2 <= 1.1 && r2 >= 0.2
                 Shape.ARCH -> !(ny > 0.1 && abs(nx) < 0.36)
+                Shape.STAR -> {
+                    // five points, one straight up
+                    val phi = kotlin.math.atan2(ny, nx) + PI / 2
+                    kotlin.math.sqrt(r2) <= 0.74 + 0.30 * kotlin.math.cos(5 * phi)
+                }
+                Shape.HEXAGON -> abs(nx) <= 0.95 && abs(ny) + abs(nx) * 0.55 <= 1.02
+                Shape.FRAME -> maxOf(abs(nx), abs(ny)) >= 0.42
+                Shape.WINDOWS -> {
+                    // a board with four square windows cut out
+                    val wx = abs(abs(nx) - 0.48)
+                    val wy = abs(abs(ny) - 0.48)
+                    !(wx < 0.2 && wy < 0.17)
+                }
+                Shape.BEADS -> {
+                    // three overlapping discs stacked vertically
+                    var inside = false
+                    for (cy in doubleArrayOf(-0.62, 0.0, 0.62)) {
+                        val dy = (ny - cy) * 1.55
+                        if (nx * nx + dy * dy <= 0.8) inside = true
+                    }
+                    inside
+                }
+                Shape.ARROW -> if (ny < -0.05) abs(nx) <= (ny + 1.05) * 1.0 else abs(nx) <= 0.4
+                Shape.WAVE -> abs(nx - 0.42 * kotlin.math.sin(ny * PI * 1.6)) <= 0.52
             }
         }
-        if (m.count { it } < w * h * 0.4) m.fill(true)
+        if (m.count { it } < w * h * 0.3) m.fill(true) // degenerate (tiny board): use the full rectangle
         return m
     }
 }

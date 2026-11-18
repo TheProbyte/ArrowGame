@@ -23,6 +23,9 @@ import android.widget.FrameLayout
 import android.widget.GridView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import com.theprobyte.arrowgame.game.Level
 import com.theprobyte.arrowgame.game.LevelCatalog
 import com.theprobyte.arrowgame.game.LevelCatalog.RandomSize
@@ -121,6 +124,7 @@ class MainActivity : Activity() {
 
     /** Crossfades to [view]: the old screen drifts up and fades as the new one settles in. */
     private fun setScreen(view: View, back: (() -> Unit)?) {
+        loadToken++ // a level still being generated for an old screen is dropped
         val old = current
         current = view
         if (old != null) {
@@ -399,11 +403,50 @@ class MainActivity : Activity() {
         data class Random(val size: RandomSize) : Mode()
     }
 
-    internal fun startLevel(n: Int, fromWindowRect: RectF? = null) =
-        showGame(Mode.Campaign(n), LevelCatalog.level(n), fromWindowRect)
+    // Levels are generated off the UI thread (the biggest boards have hundreds of
+    // arrows); the next campaign level is prepared in advance.
+    private val generator = Executors.newSingleThreadExecutor { r -> Thread(r, "level-gen").apply { isDaemon = true } }
+    private val prepared = ConcurrentHashMap<Int, Level>()
+    private var loadToken = 0
+    private val pendingLoads = AtomicInteger(0)
+    internal val isLoadingForTest get() = pendingLoads.get() > 0
 
-    internal fun startRandom(size: RandomSize) =
-        showGame(Mode.Random(size), LevelCatalog.random(size, System.nanoTime()), null)
+    internal fun startLevel(n: Int, fromWindowRect: RectF? = null) {
+        val ready = prepared.remove(n)
+        if (ready != null) {
+            showGame(Mode.Campaign(n), ready, fromWindowRect)
+            prepare(n + 1)
+            return
+        }
+        load({ LevelCatalog.level(n) }) { level ->
+            showGame(Mode.Campaign(n), level, fromWindowRect)
+            prepare(n + 1)
+        }
+    }
+
+    internal fun startRandom(size: RandomSize) {
+        val seed = System.nanoTime()
+        load({ LevelCatalog.random(size, seed) }) { level -> showGame(Mode.Random(size), level, null) }
+    }
+
+    /** Generates in the background, then shows the result unless the player moved on. */
+    private fun load(make: () -> Level, then: (Level) -> Unit) {
+        val token = ++loadToken
+        pendingLoads.incrementAndGet()
+        generator.execute {
+            val level = make()
+            root.post {
+                pendingLoads.decrementAndGet()
+                if (token == loadToken && !isFinishing) then(level)
+            }
+        }
+    }
+
+    private fun prepare(n: Int) {
+        if (n > LevelCatalog.COUNT || prepared.containsKey(n)) return
+        prepared.keys.retainAll { it >= n - 1 }
+        generator.execute { prepared.putIfAbsent(n, LevelCatalog.level(n)) }
+    }
 
     /** The game screen; kept alive between consecutive levels so boards flow into each other. */
     private inner class GameScreen {
