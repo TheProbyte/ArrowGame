@@ -41,6 +41,7 @@ class GameView(context: Context) : View(context) {
 
     var listener: Listener? = null
     var hapticsEnabled = true
+    var sfx: Sfx? = null
 
     /** Background demo for the menu: ignores touch and plays itself. */
     var demoLevels: (() -> Level)? = null
@@ -178,6 +179,7 @@ class GameView(context: Context) : View(context) {
         if (free.isEmpty()) return
         hintArrow = free[Random.nextInt(free.size)]
         hintStart = SystemClock.uptimeMillis()
+        sfx?.hint()
         invalidate()
     }
 
@@ -219,6 +221,7 @@ class GameView(context: Context) : View(context) {
 
     internal val boardForTest: Board? get() = board
     internal val zoomForTest: Float get() = zoom
+    internal val maxZoomForTest: Float get() = maxZoom()
 
     /** Screen position of a cell centre, with the current zoom and pan applied. */
     internal fun cellCenterForTest(c: Int) = (cx(c) * zoom + tx) to (cy(c) * zoom + ty)
@@ -227,7 +230,8 @@ class GameView(context: Context) : View(context) {
 
     // ---------------------------------------------------------- zoom and pan
 
-    private fun maxZoom() = if (cell <= 0f) 1f else max(1f, min(3f, 80 * density / cell))
+    /** Big boards can zoom until a cell is ~150dp; every board can at least double. */
+    private fun maxZoom() = if (cell <= 0f) 1f else max(2f, min(6f, 150 * density / cell))
 
     private fun zoomAround(newZoom: Float, fx: Float, fy: Float) {
         val z = newZoom.coerceIn(1f, maxZoom())
@@ -239,14 +243,25 @@ class GameView(context: Context) : View(context) {
         invalidate()
     }
 
+    /**
+     * Keeps the board reachable. At the whole-board view it is centred; once zoomed in,
+     * its edges may be pulled about a third of the way into the screen so there is
+     * breathing room around them.
+     */
     private fun clampPan() {
         val l = level ?: return
-        val bw = l.w * cell * zoom
-        val bh = l.h * cell * zoom
-        tx = if (bw + 2 * pad <= width) (width - bw) / 2f - ox * zoom
-        else tx.coerceIn(width - pad - bw - ox * zoom, pad - ox * zoom)
-        ty = if (bh + 2 * pad <= height) (height - bh) / 2f - oy * zoom
-        else ty.coerceIn(height - pad - bh - oy * zoom, pad - oy * zoom)
+        val ramp = ((zoom - 1f) / 0.6f).coerceIn(0f, 1f)
+        tx = clampAxis(tx, width.toFloat(), l.w * cell * zoom, ox * zoom, ramp)
+        ty = clampAxis(ty, height.toFloat(), l.h * cell * zoom, oy * zoom, ramp)
+    }
+
+    private fun clampAxis(t: Float, view: Float, board: Float, origin: Float, ramp: Float): Float {
+        val margin = pad + view * 0.34f * ramp
+        val centred = (view - board) / 2f
+        // Allowed range for the board's leading edge on screen.
+        val lo = min(view - margin - board, centred)
+        val hi = max(margin, centred)
+        return (t + origin).coerceIn(lo, hi) - origin
     }
 
     private fun notifyZoom() {
@@ -343,6 +358,7 @@ class GameView(context: Context) : View(context) {
             anims[a] = Anim(true, now, 0f, 0f, from = current, edgeAt = arrow.length - 1 + ahead + 0.5f)
             rippleX = cx(arrow.head); rippleY = cy(arrow.head)
             haptic(HapticFeedbackConstants.KEYBOARD_TAP)
+            sfx?.escape(1f - b.remaining.toFloat() / l.arrows.size)
         } else {
             val (blocker, dist) = blocked
             val travel = dist - 1 + 0.3f
@@ -351,6 +367,7 @@ class GameView(context: Context) : View(context) {
             flashes[blocker] = Flash(now + forward.toLong(), arrow.dir)
             bumps++
             haptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            sfx?.bump()
         }
         listener?.onProgress(b.remaining, l.arrows.size, bumps)
         invalidate()
@@ -501,6 +518,7 @@ class GameView(context: Context) : View(context) {
             solvedFired = true
             solvedAt = now
             animating = true
+            sfx?.solved()
             postDelayed({ if (level === l) listener?.onSolved(bumps) }, 650)
         }
         if (animating || flashes.isNotEmpty()) postInvalidateOnAnimation()

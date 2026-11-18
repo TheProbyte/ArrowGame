@@ -32,6 +32,10 @@ class Progress(context: Context) {
         get() = prefs.getBoolean("haptics", true)
         set(v) = prefs.edit().putBoolean("haptics", v).apply()
 
+    var sound: Boolean
+        get() = prefs.getBoolean("sound", true)
+        set(v) = prefs.edit().putBoolean("sound", v).apply()
+
     var randomSolved: Int
         get() = prefs.getInt("randomSolved", 0)
         set(v) = prefs.edit().putInt("randomSolved", v).apply()

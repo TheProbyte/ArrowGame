@@ -26,6 +26,7 @@ class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
     private lateinit var progress: Progress
+    private lateinit var sfx: Sfx
     private var onBack: (() -> Unit)? = null
 
     private val dp get() = resources.displayMetrics.density
@@ -35,10 +36,16 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         progress = Progress(this)
+        sfx = Sfx(this).apply { enabled = progress.sound }
         root = FrameLayout(this).apply { setBackgroundColor(Palette.BG) }
         setContentView(root)
         goEdgeToEdge()
         showMenu()
+    }
+
+    override fun onDestroy() {
+        sfx.release()
+        super.onDestroy()
     }
 
     @Suppress("DEPRECATION")
@@ -123,12 +130,24 @@ class MainActivity : Activity() {
         }, wideParams())
         col.addView(button("LEVELS") { showLevelSelect() }, wideParams())
         col.addView(button("RANDOM PUZZLE") { showRandomMenu() }, wideParams())
+        // Sound and vibration toggles side by side.
+        val toggles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val soundBtn = button(soundLabel()) {}
+        soundBtn.setOnClickListener {
+            progress.sound = !progress.sound
+            sfx.enabled = progress.sound
+            soundBtn.text = soundLabel()
+            sfx.tap()
+        }
         val hapticBtn = button(hapticLabel()) {}
         hapticBtn.setOnClickListener {
             progress.haptics = !progress.haptics
             hapticBtn.text = hapticLabel()
+            sfx.tap()
         }
-        col.addView(hapticBtn, wideParams())
+        toggles.addView(soundBtn, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = px(5) })
+        toggles.addView(hapticBtn, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = px(5) })
+        col.addView(toggles, wideParams())
         col.addView(space(), LinearLayout.LayoutParams(1, px(28)))
         col.addView(text(
             "${progress.solvedCount()} / ${LevelCatalog.COUNT} SOLVED     ★ ${progress.perfectCount()} PERFECT",
@@ -138,7 +157,8 @@ class MainActivity : Activity() {
         setScreen(frame, null)
     }
 
-    private fun hapticLabel() = "VIBRATION  ·  " + if (progress.haptics) "ON" else "OFF"
+    private fun hapticLabel() = "VIBRATION  " + if (progress.haptics) "ON" else "OFF"
+    private fun soundLabel() = "SOUND  " + if (progress.sound) "ON" else "OFF"
 
     // ---------------------------------------------------------- level select
 
@@ -195,7 +215,7 @@ class MainActivity : Activity() {
         }
         grid.setOnItemClickListener { _, _, position, _ ->
             val n = position + 1
-            if (progress.isUnlocked(n)) startLevel(n)
+            if (progress.isUnlocked(n)) { sfx.tap(); startLevel(n) }
         }
         col.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
         grid.setSelection((current - 11).coerceAtLeast(0))
@@ -253,6 +273,7 @@ class MainActivity : Activity() {
         }
         val game = GameView(this)
         game.hapticsEnabled = progress.haptics
+        game.sfx = sfx
 
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -416,12 +437,12 @@ class MainActivity : Activity() {
         val mask = GradientDrawable().apply { cornerRadius = 27 * dp; setColor(Palette.TEXT) }
         background = RippleDrawable(ColorStateList.valueOf(if (primary) 0x33000000 else 0x26FFFFFF), shape, mask)
         isClickable = true
-        setOnClickListener { onClick() }
+        setOnClickListener { sfx.tap(); onClick() }
     }
 
     private fun icon(kind: IconView.Kind, onClick: () -> Unit) = IconView(this, kind).apply {
         layoutParams = LinearLayout.LayoutParams(px(44), px(44)).apply { marginStart = px(8) }
-        setOnClickListener { onClick() }
+        setOnClickListener { if (kind != IconView.Kind.HINT) sfx.tap(); onClick() }
     }
 
     private fun header(title: String, subtitle: String, back: () -> Unit): View {

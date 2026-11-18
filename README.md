@@ -14,7 +14,12 @@ There are no lives and no failing: a blocked arrow just bumps and slides back.
   cross, hourglass, arch, circle…).
 - **Random puzzles**: endless boards in Small / Medium / Large / Huge.
 - **Hints** (unlimited), restart, level select showing solved and ★ perfect (no bumps) levels.
-- **Pinch to zoom, drag with one finger to pan** (with momentum); a reset button appears while zoomed.
+- **Pinch to zoom (up to ~6× on big boards), drag with one finger to pan** (with momentum). When
+  zoomed you can pull the board's edges into the screen for breathing room; a reset button
+  appears while zoomed.
+- **Calm sound effects** (toggle on the menu): soft plucks that climb a pentatonic scale as the
+  board empties, a muted thud on a bump, a gentle chime for hints and a short arpeggio on a
+  clear. All synthesized in code (`Sfx.kt`), no audio files.
   Arrows fire when you lift your finger, so a drag never triggers one by accident.
 - Minimal monochrome look: white arrows on true black. Arrows trace in at level start, leave a
   trail and a spark as they escape, and the board ripples when cleared. The only colour is a

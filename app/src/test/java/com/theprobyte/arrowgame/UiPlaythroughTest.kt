@@ -215,10 +215,39 @@ class UiPlaythroughTest {
         assertFalse("zoomed tap missed", board.alive[visibleFree])
         assertEquals(others - 1, board.level.arrows.indices.count { board.alive[it] })
 
+        // Zoom goes deep on big boards.
+        assertTrue("max zoom too shallow: ${game.maxZoomForTest}", game.maxZoomForTest >= 4f)
+        game.zoomForTest(100f, game.width / 2f, game.height / 2f)
+        assertEquals(game.maxZoomForTest, game.zoomForTest, 0.001f)
+        game.zoomForTest(2.5f / game.zoomForTest * game.zoomForTest, game.width / 2f, game.height / 2f)
+
+        // When zoomed you can pull the board's corner well into the screen (breathing room).
+        repeat(4) { drag(game, game.width * 0.2f, game.height * 0.3f, game.width * 0.6f, game.height * 0.5f) }
+        play(root, 800)
+        val (cx0, cy0) = game.cellCenterForTest(0)
+        assertTrue("no space left of board: $cx0", cx0 > game.width * 0.25f)
+        assertTrue("no space above board: $cy0", cy0 > game.height * 0.25f)
+        frame(root, "13-edge-space")
+
         // Reset button returns to the whole board.
         fit.performClick()
         play(root, 500)
         assertEquals(1f, game.zoomForTest, 0.001f)
         assertEquals(View.GONE, fit.visibility)
+    }
+
+    @Test
+    fun soundEffectsAreSynthesized() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val dir = File(activity.cacheDir, "sfx")
+        val names = listOf("pluck", "thud", "chime", "tick", "cleared")
+        val deadline = System.currentTimeMillis() + 10_000
+        while (names.any { !File(dir, "$it.wav").exists() } && System.currentTimeMillis() < deadline) Thread.sleep(50)
+        Thread.sleep(200)
+        for (n in names) {
+            val f = File(dir, "$n.wav")
+            assertTrue("$n.wav missing", f.exists() && f.length() > 1000)
+            shotDir?.let { f.copyTo(File(it, "$n.wav"), overwrite = true) }
+        }
     }
 }
