@@ -1,12 +1,16 @@
 package com.theprobyte.arrowgame
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Picture
+import android.graphics.RectF
+import android.graphics.RenderNode
+import android.os.Build
 import android.os.SystemClock
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.VelocityTracker
@@ -15,6 +19,8 @@ import android.view.ViewConfiguration
 import com.theprobyte.arrowgame.game.Board
 import com.theprobyte.arrowgame.game.Dir
 import com.theprobyte.arrowgame.game.Level
+import com.theprobyte.arrowgame.render.ArrowShape
+import com.theprobyte.arrowgame.render.Camera
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -24,12 +30,18 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
- * Draws and plays a board. All board drawing happens in "world" pixels (the board
- * fitted to the view); a zoom + pan transform maps world to screen.
+ * Draws and plays a board.
+ *
+ * Everything on the board lives in "world" pixels (the board fitted to the view);
+ * [Camera] maps world to screen. Idle arrows and dots are recorded once into a static
+ * layer and replayed each frame; only arrows that are moving, pressed or flashing are
+ * drawn live. The draw loop does not allocate.
  */
 class GameView(context: Context) : View(context) {
 
@@ -40,8 +52,10 @@ class GameView(context: Context) : View(context) {
     }
 
     var listener: Listener? = null
-    var hapticsEnabled = true
     var sfx: Sfx? = null
+    var haptics: Haptics? = null
+    /** In-app "Reduce motion"; the system animator setting is honoured as well. */
+    var reduceMotion = false
 
     /** Background demo for the menu: ignores touch and plays itself. */
     var demoLevels: (() -> Level)? = null
@@ -50,54 +64,85 @@ class GameView(context: Context) : View(context) {
             removeCallbacks(demoTick)
             if (v != null) {
                 setLevel(v())
-                postDelayed(demoTick, 1200)
+                postDelayed(demoTick, 1400)
             }
         }
 
+    // ------------------------------------------------------------------ state
+
     private var level: Level? = null
     private var board: Board? = null
+    private var n = 0
     private var bumps = 0
     private var solvedFired = false
     private var solvedAt = 0L
     private var rippleX = 0f
     private var rippleY = 0f
 
-    private class Anim(
-        val exit: Boolean,
-        val start: Long,
-        val dist: Float,
-        val forwardMs: Float,
-        val from: Float = 0f,
-        /** Offset at which the head crosses the board edge (exit only). */
-        val edgeAt: Float = 0f,
-    ) {
-        var sparked = false
-    }
+    private var shapes = arrayOfNulls<ArrowShape>(0)
+    private var bodyPaths = arrayOfNulls<Path>(0)
+    private var headPaths = arrayOfNulls<Path>(0)
 
-    private class Flash(val start: Long, val dir: Int)
-    private class Spark(val x: Float, val y: Float, val vx: Float, val vy: Float, val start: Long, val size: Float)
+    // Per-arrow animation state (flat arrays: no per-frame allocation).
+    private var kind = IntArray(0)          // 0 idle, 1 exiting, 2 bumping
+    private var animStart = LongArray(0)
+    private var animFrom = FloatArray(0)    // px offset at animation start
+    private var bumpDist = FloatArray(0)    // px
+    private var bumpTf = FloatArray(0)      // s, time to impact
+    private var exitEdge = FloatArray(0)    // px along the path where the head leaves the board
+    private var ringDone = BooleanArray(0)
+    private var flashStart = LongArray(0)
+    private var flashDir = IntArray(0)
+    private var introDelay = FloatArray(0)
+    private var introEnd = 0f
 
-    private val anims = HashMap<Int, Anim>()
-    private val flashes = HashMap<Int, Flash>()
-    private val sparks = ArrayList<Spark>()
+    private var introStart = 0L
+    private var morphStart = -1L
+    private val morphFrom = RectF()
+
     private var hintArrow = -1
     private var hintStart = 0L
-    private var introStart = 0L
+    private var previewArrow = -1
+    private var previewBlocker = -1
+    private var previewDist = 0f
+    private var previewStart = 0L
+    private var previewEnd = -1L
+    private var pressArrow = -1
+    private var pressDown = 0L
+    private var pressUp = -1L
 
-    // Board layout at zoom 1 ("world" pixels).
+    // Particles: sparks (kind 0) and rings (kind 1), fixed pool.
+    private val pCap = 48
+    private val pX = FloatArray(pCap)
+    private val pY = FloatArray(pCap)
+    private val pVx = FloatArray(pCap)
+    private val pVy = FloatArray(pCap)
+    private val pStart = LongArray(pCap)
+    private val pSize = FloatArray(pCap)
+    private val pKind = IntArray(pCap)
+    private val pAlive = BooleanArray(pCap)
+    private var pNext = 0
+
+    // Layout ("world" pixels at zoom 1)
     private var cell = 0f
     private var ox = 0f
     private var oy = 0f
     private val density = resources.displayMetrics.density
     private val pad = 14 * density
-
-    // View transform: screen = world * zoom + (tx, ty)
-    private var zoom = 1f
-    private var tx = 0f
-    private var ty = 0f
+    private val camera = Camera()
     private var zoomedNotified = false
+    private var lastFrame = 0L
 
-    // Gesture state
+    // Static layer
+    private var staticVersion = 0
+    private var recordedVersion = -1
+    private var recordedOpt = -1f
+    private var recordedHw = false
+    private var lastFrameZoom = 1f
+    private val picture = Picture()
+    private var node: RenderNode? = null
+
+    // Gestures
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private var downX = 0f
     private var downY = 0f
@@ -105,100 +150,131 @@ class GameView(context: Context) : View(context) {
     private var lastY = 0f
     private var tapCandidate = false
     private var panning = false
+    private var dragStarted = false
+    private var pinched = false
     private var velocity: VelocityTracker? = null
-    private var flingVx = 0f
-    private var flingVy = 0f
-    private var lastFrame = 0L
-    private var zoomAnimStart = -1L
-    private var zoomFrom = floatArrayOf(1f, 0f, 0f)
+    private var lastEmptyTap = 0L
+    private var lastEmptyX = 0f
+    private var lastEmptyY = 0f
+    private var highRate = false
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+        override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
             tapCandidate = false
             panning = false
-            flingVx = 0f; flingVy = 0f
-            zoomAnimStart = -1L
-            return maxZoom() > 1.01f
+            pinched = true
+            removeCallbacks(longPress)
+            cancelPress()
+            camera.beginPinch(d.focusX, d.focusY)
+            return true
         }
 
-        override fun onScale(detector: ScaleGestureDetector): Boolean {
-            zoomAround(zoom * detector.scaleFactor, detector.focusX, detector.focusY)
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            camera.pinchBy(d.scaleFactor, d.focusX, d.focusY)
+            notifyZoom()
+            invalidate()
             return true
+        }
+
+        override fun onScaleEnd(d: ScaleGestureDetector) {
+            camera.endPinch()
+            dragStarted = false
+            lastFrame = SystemClock.uptimeMillis()
+            invalidate()
         }
     })
 
+    // Paints and scratch objects (reused every frame)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
     private val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL_AND_STROKE
-        strokeJoin = Paint.Join.ROUND
+        style = Paint.Style.FILL_AND_STROKE; strokeJoin = Paint.Join.ROUND
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    private val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        color = Color.WHITE
+    private val fxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
     private val path = Path()
     private val head = Path()
-    private val pt = FloatArray(2)
+    private val pt = FloatArray(4)
+    private val pt2 = FloatArray(4)
 
     // ------------------------------------------------------------- level setup
 
-    fun setLevel(l: Level) {
+    /**
+     * Shows a level. [morphFromScreen], if given, is a rectangle in this view's
+     * coordinates (e.g. the previous board or a level tile) the dots glide out of.
+     */
+    fun setLevel(l: Level, morphFromScreen: RectF? = null) {
         level = l
         board = Board(l)
-        anims.clear()
-        flashes.clear()
-        sparks.clear()
-        hintArrow = -1
+        n = l.arrows.size
+        kind = IntArray(n); animStart = LongArray(n); animFrom = FloatArray(n)
+        bumpDist = FloatArray(n); bumpTf = FloatArray(n); exitEdge = FloatArray(n)
+        ringDone = BooleanArray(n); flashStart = LongArray(n) { -1L }; flashDir = IntArray(n)
+        introDelay = FloatArray(n)
+        shapes = arrayOfNulls(0)
+        hintArrow = -1; previewArrow = -1; pressArrow = -1
+        pAlive.fill(false)
         bumps = 0
         solvedFired = false
-        introStart = SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
+        introStart = now
+        if (morphFromScreen != null && !reduced()) {
+            morphFrom.set(morphFromScreen); morphStart = now
+        } else morphStart = -1L
         layoutBoard()
+        sfx?.levelStarted(l.seed, n)
         invalidate()
-        listener?.onProgress(l.arrows.size, l.arrows.size, 0)
+        listener?.onProgress(n, n, 0)
     }
 
     fun restart() {
-        level?.let { setLevel(it) }
+        val l = level ?: return
+        setLevel(l, boardRectOnScreen(RectF()))
     }
 
-    /** Highlights one arrow that can escape right now. */
+    /** Where the board currently is, in this view's coordinates (for transitions). */
+    fun boardRectOnScreen(out: RectF): RectF {
+        val l = level
+        if (l == null || cell == 0f) return out.apply { set(0f, 0f, width.toFloat(), height.toFloat()) }
+        val z = camera.zoom
+        out.set(ox * z + camera.tx, oy * z + camera.ty, (ox + l.w * cell) * z + camera.tx, (oy + l.h * cell) * z + camera.ty)
+        return out
+    }
+
+    /** Shows a travelling light along one arrow that can escape right now. */
     fun showHint() {
         val b = board ?: return
-        if (hintArrow >= 0 && b.canExit(hintArrow) && anims[hintArrow] == null) {
-            hintStart = SystemClock.uptimeMillis(); invalidate(); return
+        if (shapes.size != n) return
+        if (!(hintArrow >= 0 && b.canExit(hintArrow) && kind[hintArrow] == 0)) {
+            var pick = -1
+            var seen = 0
+            for (a in 0 until n) if (b.alive[a] && kind[a] == 0 && b.blocker(a) == null) {
+                seen++
+                if (Random.nextInt(seen) == 0) pick = a
+            }
+            if (pick < 0) return
+            hintArrow = pick
         }
-        val free = b.freeArrows().filter { anims[it] == null }
-        if (free.isEmpty()) return
-        hintArrow = free[Random.nextInt(free.size)]
         hintStart = SystemClock.uptimeMillis()
-        sfx?.hint()
+        sfx?.hint(panOf(shapes[hintArrow]!!.headX))
         invalidate()
     }
 
-    /** Smoothly returns to the whole-board view. */
     fun resetZoom() {
-        if (zoom <= 1.001f) return
-        zoomFrom = floatArrayOf(zoom, tx, ty)
-        zoomAnimStart = SystemClock.uptimeMillis()
-        flingVx = 0f; flingVy = 0f
+        camera.reset()
+        lastFrame = SystemClock.uptimeMillis()
         invalidate()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        layoutBoard()
-    }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = layoutBoard()
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         removeCallbacks(demoTick)
+        removeCallbacks(longPress)
     }
 
     private fun layoutBoard() {
@@ -208,64 +284,54 @@ class GameView(context: Context) : View(context) {
         cell = min(cell, 72 * density)
         ox = (width - cell * l.w) / 2f
         oy = (height - cell * l.h) / 2f
-        zoom = 1f; tx = 0f; ty = 0f
-        zoomAnimStart = -1L
-        flingVx = 0f; flingVy = 0f
+        val maxZ = max(2f, min(6f, 150 * density / cell))
+        camera.layout(width.toFloat(), height.toFloat(), ox, oy, cell * l.w, cell * l.h, pad, maxZ)
+
+        // Geometry: rounded centre lines and cached full-body paths.
+        val newShapes = arrayOfNulls<ArrowShape>(n)
+        bodyPaths = arrayOfNulls(n)
+        headPaths = arrayOfNulls(n)
+        val boardCx = ox + l.w * cell / 2f
+        val boardCy = oy + l.h * cell / 2f
+        val maxR = hypot(l.w * cell / 2f, l.h * cell / 2f)
+        var latest = 0f
+        for (a in 0 until n) {
+            val arrow = l.arrows[a]
+            val xs = FloatArray(arrow.length) { cx(arrow.cells[it]) }
+            val ys = FloatArray(arrow.length) { cy(arrow.cells[it]) }
+            val s = ArrowShape(xs, ys, cell * 0.32f, Dir.DX[arrow.dir].toFloat(), Dir.DY[arrow.dir].toFloat())
+            newShapes[a] = s
+            bodyPaths[a] = Path().also { s.appendTo(it, 0f, s.length, pt) }
+            headPaths[a] = Path()
+            // Intro wave from the centre outwards.
+            val mid = arrow.cells[arrow.length / 2]
+            val d = hypot(cx(mid) - boardCx, cy(mid) - boardCy) / max(1f, maxR)
+            introDelay[a] = 140f + d * 430f + (a % 5) * 9f + if (morphStart >= 0) 220f else 0f
+            latest = max(latest, introDelay[a])
+        }
+        shapes = newShapes
+        introEnd = latest + 340f + 240f
+        staticVersion++
         notifyZoom()
     }
 
     private fun cx(c: Int) = ox + (c % level!!.w + 0.5f) * cell
     private fun cy(c: Int) = oy + (c / level!!.w + 0.5f) * cell
 
+    private fun reduced() = reduceMotion || !ValueAnimator.areAnimatorsEnabled()
+
     // ------------------------------------------------------------ test hooks
 
     internal val boardForTest: Board? get() = board
-    internal val zoomForTest: Float get() = zoom
-    internal val maxZoomForTest: Float get() = maxZoom()
-
-    /** Screen position of a cell centre, with the current zoom and pan applied. */
-    internal fun cellCenterForTest(c: Int) = (cx(c) * zoom + tx) to (cy(c) * zoom + ty)
-
-    internal fun zoomForTest(z: Float, focusX: Float, focusY: Float) = zoomAround(z, focusX, focusY)
-
-    // ---------------------------------------------------------- zoom and pan
-
-    /** Big boards can zoom until a cell is ~150dp; every board can at least double. */
-    private fun maxZoom() = if (cell <= 0f) 1f else max(2f, min(6f, 150 * density / cell))
-
-    private fun zoomAround(newZoom: Float, fx: Float, fy: Float) {
-        val z = newZoom.coerceIn(1f, maxZoom())
-        tx = fx - (fx - tx) * (z / zoom)
-        ty = fy - (fy - ty) * (z / zoom)
-        zoom = z
-        clampPan()
-        notifyZoom()
-        invalidate()
-    }
-
-    /**
-     * Keeps the board reachable. At the whole-board view it is centred; once zoomed in,
-     * its edges may be pulled about a third of the way into the screen so there is
-     * breathing room around them.
-     */
-    private fun clampPan() {
-        val l = level ?: return
-        val ramp = ((zoom - 1f) / 0.6f).coerceIn(0f, 1f)
-        tx = clampAxis(tx, width.toFloat(), l.w * cell * zoom, ox * zoom, ramp)
-        ty = clampAxis(ty, height.toFloat(), l.h * cell * zoom, oy * zoom, ramp)
-    }
-
-    private fun clampAxis(t: Float, view: Float, board: Float, origin: Float, ramp: Float): Float {
-        val margin = pad + view * 0.34f * ramp
-        val centred = (view - board) / 2f
-        // Allowed range for the board's leading edge on screen.
-        val lo = min(view - margin - board, centred)
-        val hi = max(margin, centred)
-        return (t + origin).coerceIn(lo, hi) - origin
+    internal val zoomForTest: Float get() = camera.zoom
+    internal val maxZoomForTest: Float get() = camera.maxZoom
+    internal fun cellCenterForTest(c: Int) = (cx(c) * camera.zoom + camera.tx) to (cy(c) * camera.zoom + camera.ty)
+    internal fun zoomForTest(z: Float, focusX: Float, focusY: Float) {
+        camera.zoomAroundNow(z, focusX, focusY); notifyZoom(); invalidate()
     }
 
     private fun notifyZoom() {
-        val zoomed = zoom > 1.01f
+        val zoomed = camera.zoom > 1.01f
         if (zoomed != zoomedNotified) {
             zoomedNotified = zoomed
             listener?.onZoomChanged(zoomed)
@@ -274,22 +340,46 @@ class GameView(context: Context) : View(context) {
 
     // ---------------------------------------------------------------- touch
 
+    private val longPress = Runnable {
+        val a = pressArrow
+        val b = board
+        if (!tapCandidate || a < 0 || b == null || !b.alive[a]) return@Runnable
+        tapCandidate = false
+        previewArrow = a
+        val blocked = b.blocker(a)
+        previewBlocker = blocked?.first ?: -1
+        previewDist = blocked?.second?.toFloat() ?: -1f
+        previewStart = SystemClock.uptimeMillis()
+        previewEnd = -1L
+        haptics?.preview(this)
+        invalidate()
+    }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (demoLevels != null) return false
+        if (demoLevels != null || shapes.size != n) return false
         scaleDetector.onTouchEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
                 tapCandidate = true
                 panning = false
-                flingVx = 0f; flingVy = 0f
-                zoomAnimStart = -1L
+                pinched = false
+                dragStarted = false
                 velocity?.recycle()
                 velocity = VelocityTracker.obtain().also { it.addMovement(e) }
+                val a = arrowAtScreen(e.x, e.y)
+                if (a >= 0 && kind[a] != 1) {
+                    pressArrow = a; pressDown = SystemClock.uptimeMillis(); pressUp = -1L
+                    staticVersion++
+                    postDelayed(longPress, 380)
+                }
+                if (camera.isMoving) { camera.beginDrag(); dragStarted = true }
+                invalidate()
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 tapCandidate = false
                 panning = false
+                removeCallbacks(longPress)
             }
             MotionEvent.ACTION_MOVE -> {
                 velocity?.addMovement(e)
@@ -297,11 +387,13 @@ class GameView(context: Context) : View(context) {
                     if (!panning && hypot(e.x - downX, e.y - downY) > touchSlop) {
                         panning = true
                         tapCandidate = false
+                        removeCallbacks(longPress)
+                        if (previewArrow < 0) cancelPress()
                     }
-                    if (panning) {
-                        tx += e.x - lastX
-                        ty += e.y - lastY
-                        clampPan()
+                    if (panning && previewArrow < 0) {
+                        if (!dragStarted) { camera.beginDrag(); dragStarted = true }
+                        camera.dragBy(e.x - lastX, e.y - lastY)
+                        notifyZoom()
                         invalidate()
                     }
                 }
@@ -312,42 +404,64 @@ class GameView(context: Context) : View(context) {
                 lastX = e.getX(keep); lastY = e.getY(keep)
             }
             MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPress)
+                val now = SystemClock.uptimeMillis()
+                if (previewArrow >= 0 && previewEnd < 0) previewEnd = now
                 if (tapCandidate) {
-                    handleTap(downX, downY)
-                } else if (panning && zoom > 1.01f) {
-                    velocity?.let {
-                        it.computeCurrentVelocity(1000)
-                        flingVx = it.xVelocity
-                        flingVy = it.yVelocity
-                        lastFrame = SystemClock.uptimeMillis()
-                        invalidate()
-                    }
+                    val a = arrowAtScreen(downX, downY)
+                    if (a >= 0) trigger(a) else emptyTap(e.x, e.y, now)
+                } else if (panning && !pinched && previewArrow < 0) {
+                    val v = velocity
+                    v?.computeCurrentVelocity(1000)
+                    val vx = v?.xVelocity ?: 0f
+                    val vy = v?.yVelocity ?: 0f
+                    if (hypot(vx, vy) > 150f && camera.zoom > 1.01f) camera.fling(vx, vy) else camera.release()
                 }
+                cancelPress()
                 velocity?.recycle(); velocity = null
                 tapCandidate = false
                 panning = false
+                lastFrame = now
+                invalidate()
             }
             MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPress)
+                if (previewArrow >= 0 && previewEnd < 0) previewEnd = SystemClock.uptimeMillis()
+                cancelPress()
                 velocity?.recycle(); velocity = null
                 tapCandidate = false
                 panning = false
+                camera.release()
+                invalidate()
             }
         }
         return true
     }
 
-    private fun handleTap(sx: Float, sy: Float) {
-        val a = arrowAt((sx - tx) / zoom, (sy - ty) / zoom)
-        if (a >= 0) trigger(a)
+    private fun cancelPress() {
+        if (pressArrow >= 0 && pressUp < 0) pressUp = SystemClock.uptimeMillis()
+    }
+
+    /** Double-tap on empty space zooms in around that point, or back out. */
+    private fun emptyTap(x: Float, y: Float, now: Long) {
+        if (now - lastEmptyTap < 320 && hypot(x - lastEmptyX, y - lastEmptyY) < 36 * density) {
+            lastEmptyTap = 0L
+            if (camera.zoom > 1.05f) camera.reset() else camera.settleTo(min(camera.maxZoom, 2.6f), x, y)
+        } else {
+            lastEmptyTap = now; lastEmptyX = x; lastEmptyY = y
+        }
     }
 
     private fun trigger(a: Int) {
         val b = board ?: return
         val l = level ?: return
+        if (!b.alive[a] || shapes.size != n) return
         val now = SystemClock.uptimeMillis()
-        // An arrow that is still bouncing can be tapped again; it continues from where it is.
-        val current = anims[a]?.let { offsetOf(a, it, now) } ?: 0f
+        val shape = shapes[a]!!
+        // A bouncing arrow can be tapped again; it continues from where it is.
+        val current = if (kind[a] == 2) bumpOffset(a, now) else 0f
         if (a == hintArrow) hintArrow = -1
+        if (a == pressArrow) pressArrow = -1
         val arrow = l.arrows[a]
         val blocked = b.blocker(a)
         if (blocked == null) {
@@ -355,27 +469,42 @@ class GameView(context: Context) : View(context) {
             var ahead = 0
             var c = b.step(arrow.head, arrow.dir)
             while (c >= 0) { ahead++; c = b.step(c, arrow.dir) }
-            anims[a] = Anim(true, now, 0f, 0f, from = current, edgeAt = arrow.length - 1 + ahead + 0.5f)
-            rippleX = cx(arrow.head); rippleY = cy(arrow.head)
-            haptic(HapticFeedbackConstants.KEYBOARD_TAP)
-            sfx?.escape(1f - b.remaining.toFloat() / l.arrows.size)
+            kind[a] = 1; animStart[a] = now; animFrom[a] = current
+            flashStart[a] = -1L
+            exitEdge[a] = shape.length + (ahead + 0.5f) * cell
+            ringDone[a] = false
+            rippleX = shape.headX; rippleY = shape.headY
+            haptics?.escape(this)
+            sfx?.escape(panOf(shape.headX), 1f - (shape.headY - oy) / (l.h * cell), arrow.dir, arrow.length)
         } else {
             val (blocker, dist) = blocked
-            val travel = dist - 1 + 0.3f
-            val forward = maxOf(80f, travel / 32f * 1000f)
-            anims[a] = Anim(false, now, travel, forward, from = minOf(current, travel))
-            flashes[blocker] = Flash(now + forward.toLong(), arrow.dir)
+            val travel = (dist - 1 + 0.32f) * cell
+            kind[a] = 2; animStart[a] = now; animFrom[a] = min(current, travel)
+            bumpDist[a] = travel
+            val tf = if (reduced()) 0.12f else max(0.075f, (travel - animFrom[a]) / (26f * cell))
+            bumpTf[a] = tf
+            flashStart[blocker] = now + (tf * 1000).toLong()
+            flashDir[blocker] = arrow.dir
             bumps++
-            haptic(HapticFeedbackConstants.VIRTUAL_KEY)
-            sfx?.bump()
+            val pan = panOf(shape.headX)
+            val travelled = dist - 1f
+            postDelayed({
+                haptics?.impact(this)
+                sfx?.bump(pan, travelled)
+            }, (tf * 1000).toLong())
         }
-        listener?.onProgress(b.remaining, l.arrows.size, bumps)
+        staticVersion++
+        listener?.onProgress(b.remaining, n, bumps)
         invalidate()
     }
 
-    private fun haptic(type: Int) {
-        if (hapticsEnabled && demoLevels == null) performHapticFeedback(type)
+    private fun panOf(worldX: Float): Float {
+        val sx = worldX * camera.zoom + camera.tx
+        return ((sx / max(1, width)) * 2f - 1f).coerceIn(-1f, 1f)
     }
+
+    private fun arrowAtScreen(sx: Float, sy: Float) =
+        arrowAt((sx - camera.tx) / camera.zoom, (sy - camera.ty) / camera.zoom)
 
     /** Arrow under a world-space point, forgiving near-misses. */
     private fun arrowAt(x: Float, y: Float): Int {
@@ -410,16 +539,90 @@ class GameView(context: Context) : View(context) {
             val next = demoLevels ?: return
             val b = board ?: return
             if (b.remaining == 0) {
-                if (anims.isEmpty()) {
-                    setLevel(next())
-                    postDelayed(this, 1400)
+                if (allSettled()) {
+                    setLevel(next(), boardRectOnScreen(RectF()))
+                    postDelayed(this, 1600)
                 } else postDelayed(this, 300)
                 return
             }
-            val free = b.freeArrows().filter { anims[it] == null }
-            if (free.isNotEmpty()) trigger(free[Random.nextInt(free.size)])
-            postDelayed(this, 520)
+            var pick = -1
+            var seen = 0
+            for (a in 0 until n) if (b.alive[a] && kind[a] == 0 && b.blocker(a) == null) {
+                seen++
+                if (Random.nextInt(seen) == 0) pick = a
+            }
+            if (pick >= 0) trigger(pick)
+            postDelayed(this, 560)
         }
+    }
+
+    private fun allSettled(): Boolean {
+        for (a in 0 until n) if (kind[a] != 0) return false
+        return true
+    }
+
+    // --------------------------------------------------------------- timing
+
+    /** Frame time from the Choreographer (via drawingTime) when available. */
+    private fun frameNow(): Long {
+        val up = SystemClock.uptimeMillis()
+        val dt = drawingTime
+        return if (dt in (up - 100)..up) dt else up
+    }
+
+    // -------------------------------------------------------------- animation
+
+    private fun exitOffset(a: Int, now: Long): Float {
+        val t = max(0f, (now - animStart[a]) / 1000f)
+        if (reduced()) return animFrom[a] + 16f * cell * t
+        val ant = 0.045f
+        val pull = 0.09f * cell * if (t < ant) easeOut(t / ant) else max(0f, 1f - (t - ant) / 0.06f)
+        val tt = max(0f, t - ant)
+        return animFrom[a] - pull + (7f * tt + 0.5f * 110f * tt * tt) * cell
+    }
+
+    private fun exitSpeed(a: Int, now: Long): Float {
+        val tt = max(0f, (now - animStart[a]) / 1000f - 0.045f)
+        return (7f + 110f * tt) * cell
+    }
+
+    private fun bumpOffset(a: Int, now: Long): Float {
+        val t = max(0f, (now - animStart[a]) / 1000f)
+        val tf = bumpTf[a]
+        val d = bumpDist[a]
+        if (t < tf) {
+            val k = t / tf
+            return animFrom[a] + (d - animFrom[a]) * (if (reduced()) easeInOut(k) else k * k)
+        }
+        val t2 = t - tf - 0.025f
+        if (t2 <= 0f) return d
+        if (reduced()) return d * (1f - easeInOut(min(1f, t2 / 0.18f)))
+        // Under-damped spring back to rest: a small, calm overshoot.
+        val w = 16f
+        val z = 0.72f
+        val wd = w * sqrt(1 - z * z)
+        val x = exp(-z * w * t2) * (cos(wd * t2) + (z * w / wd) * sin(wd * t2))
+        return d * x
+    }
+
+    private fun bumpDone(a: Int, now: Long): Boolean {
+        val t = (now - animStart[a]) / 1000f
+        return t > bumpTf[a] + if (reduced()) 0.22f else 0.6f
+    }
+
+    /** Arrowhead squash at impact, decaying. */
+    private fun squash(a: Int, now: Long): Float {
+        if (reduced() || kind[a] != 2) return 0f
+        val t2 = (now - animStart[a]) / 1000f - bumpTf[a]
+        if (t2 < 0f) return 0f
+        return 0.2f * exp(-t2 / 0.06f) * cos(2f * PI.toFloat() * t2 / 0.18f)
+    }
+
+    private fun spawn(kindOf: Int, x: Float, y: Float, vx: Float, vy: Float, size: Float, now: Long) {
+        val i = pNext
+        pNext = (pNext + 1) % pCap
+        pKind[i] = kindOf; pX[i] = x; pY[i] = y; pVx[i] = vx; pVy[i] = vy; pSize[i] = size
+        pStart[i] = now; pAlive[i] = true
     }
 
     // --------------------------------------------------------------- drawing
@@ -427,303 +630,514 @@ class GameView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         val l = level ?: return
         val b = board ?: return
-        val now = SystemClock.uptimeMillis()
-        var animating = stepCamera(now)
+        if (shapes.size != n) return
+        val now = frameNow()
+        val dtSec = if (lastFrame == 0L) 0.016f else ((now - lastFrame) / 1000f)
+        lastFrame = now
+        var animating = camera.step(dtSec)
+        notifyZoom()
+        val reduce = reduced()
+
+        val zoom = camera.zoom
+        // Optical sizing: on screen, lines thicken only gently as you zoom in.
+        val opt = zoom.pow(-0.6f)
+        val headOpt = zoom.pow(-0.45f)
+        val lineW = cell * 0.17f * opt
+
+        val introT = (now - introStart).toFloat()
+        val introActive = introT < introEnd
+        val morphActive = morphStart >= 0 && now - morphStart < 520
+        val rippleT = if (solvedFired) (now - solvedAt) / 1000f else -1f
+        val rippleActive = rippleT in 0f..1.4f
+        if (introActive || morphActive || rippleActive) animating = true
+
+        // Finish animations that are over (before deciding what is static).
+        for (a in 0 until n) {
+            when (kind[a]) {
+                1 -> if (exitOffset(a, now) > exitEdge[a] + 2.2f * cell) { kind[a] = 0; staticVersion++ }
+                2 -> if (bumpDone(a, now)) { kind[a] = 0; staticVersion++ }
+            }
+            if (flashStart[a] >= 0 && now - flashStart[a] > 460) { flashStart[a] = -1L; staticVersion++ }
+        }
+        val pressAmt = pressAmount(now)
+        if (pressArrow >= 0 && pressUp >= 0 && pressAmt <= 0f) { pressArrow = -1; staticVersion++ }
 
         canvas.save()
-        canvas.translate(tx, ty)
+        canvas.translate(camera.tx, camera.ty)
         canvas.scale(zoom, zoom)
 
-        // Introduction: arrows trace themselves from tail to head, centre first.
-        val n = l.arrows.size
-        val stagger = min(22f, 650f / max(1, n))
-        val traceMs = 280f
-        val introElapsed = (now - introStart).toFloat()
-        val introActive = introElapsed < n * stagger + traceMs + 220f
-        if (introActive) animating = true
+        // Breath on clear: the board swells by ~1% once.
+        if (rippleActive && !reduce && rippleT < 0.9f) {
+            val s = 1f + 0.012f * sin(PI.toFloat() * rippleT / 0.9f)
+            canvas.scale(s, s, ox + l.w * cell / 2f, oy + l.h * cell / 2f)
+        }
 
-        drawDots(canvas, l, now)
-        if (solvedFired && now - solvedAt < 1400) animating = true
+        // ---- static layer (dots + idle arrows)
+        val direct = introActive || morphActive || rippleActive || abs(zoom - lastFrameZoom) > 1e-5f
+        lastFrameZoom = zoom
+        if (direct) {
+            drawStatic(canvas, l, b, now, lineW, headOpt, introT, rippleT, intro = introActive, live = true)
+        } else {
+            val hw = canvas.isHardwareAccelerated
+            if (recordedVersion != staticVersion || recordedOpt != opt || recordedHw != hw) {
+                record(l, b, now, lineW, headOpt, opt, hw)
+            }
+            drawRecorded(canvas)
+        }
 
-        // Advance slide animations.
-        val offsets = HashMap<Int, Float>()
-        val done = ArrayList<Int>()
-        for ((a, anim) in anims) {
-            val p = offsetOf(a, anim, now)
-            if (p == null) done.add(a) else {
-                offsets[a] = p
-                if (anim.exit && !anim.sparked && p >= anim.edgeAt) {
-                    anim.sparked = true
-                    spawnSparks(l, a, anim.edgeAt, now)
+        // ---- long-press preview: escape guide and the first blocker
+        val pv = previewAmount(now)
+        if (previewArrow >= 0) {
+            if (pv <= 0f && previewEnd >= 0) previewArrow = -1
+            else {
+                animating = true
+                val s = shapes[previewArrow]!!
+                val reach = if (previewDist > 0f) s.length + (previewDist - 0.5f) * cell else farEdge(previewArrow)
+                drawGuide(canvas, s, s.length + 0.5f * cell, reach, pv * 0.55f, lineW)
+                if (previewBlocker >= 0 && b.alive[previewBlocker] && kind[previewBlocker] == 0) {
+                    val bs = shapes[previewBlocker]!!
+                    path.rewind(); bs.appendTo(path, 0f, bs.length, pt)
+                    fxPaint.color = Palette.BUMP
+                    fxPaint.alpha = (pv * 90).toInt()
+                    fxPaint.strokeWidth = lineW * 3.2f
+                    canvas.drawPath(path, fxPaint)
+                    drawArrowLive(canvas, previewBlocker, 0f, 1f, 1f, Color.WHITE, 255, lineW, headOpt, 0f)
                 }
             }
         }
-        done.forEach { anims.remove(it) }
-        if (anims.isNotEmpty()) animating = true
 
-        val lineW = cell * 0.17f
-
-        // Hint: a soft breathing glow.
-        if (hintArrow >= 0 && b.alive[hintArrow]) {
-            val ht = (now - hintStart) / 1000f
-            if (ht < 5f) {
-                val pulse = 0.55f + 0.45f * sin(ht * 2 * PI.toFloat() * 0.9f)
-                val arrow = l.arrows[hintArrow]
-                buildSegment(arrow.cells, arrow.dir, 0f, arrow.length - 1f)
-                for ((wMul, alpha) in GLOW_LAYERS) {
-                    glowPaint.strokeWidth = cell * wMul
-                    glowPaint.alpha = (alpha * pulse * 255).toInt()
-                    canvas.drawPath(path, glowPaint)
-                }
-                animating = true
-            } else hintArrow = -1
-        }
-
-        // Static arrows first, moving ones on top.
+        // ---- live arrows: pressed, flashing, bumping, then exiting on top
         for (pass in 0..1) {
             for (a in 0 until n) {
-                val moving = anims.containsKey(a)
-                if ((pass == 1) != moving) continue
-                if (!b.alive[a] && !moving) continue
-                var color = Color.WHITE
-                var trace = 1f
-                var headScale = 1f
-                if (introActive) {
-                    val t = introElapsed - a * stagger
-                    trace = (t / traceMs).coerceIn(0f, 1f)
-                    headScale = easeOutBack(((t - traceMs * 0.85f) / 170f).coerceIn(0f, 1f))
-                    if (trace <= 0f) continue
-                }
+                val k = kind[a]
+                val flashing = flashStart[a] >= 0 && k != 1
+                val pressed = a == pressArrow
+                if (pass == 0 && !(k == 2 || (k == 0 && b.alive[a] && (flashing || pressed)))) continue
+                if (pass == 1 && k != 1) continue
+                animating = true
                 canvas.save()
-                flashes[a]?.let { f ->
-                    val ft = (now - f.start) / 380f
-                    if (ft >= 1f) flashes.remove(a)
-                    else if (ft >= 0f) {
-                        val shake = sin(ft * PI.toFloat() * 5) * (1 - ft) * cell * 0.09f
-                        canvas.translate(Dir.DX[f.dir] * shake, Dir.DY[f.dir] * shake)
-                        color = blend(Color.WHITE, Palette.BUMP, (1 - ft) * 0.9f)
+                var color = Color.WHITE
+                if (flashing) {
+                    val ft = (now - flashStart[a]) / 460f
+                    if (ft >= 0f) {
+                        val wob = if (reduce) 0f else 0.11f * cell * exp(-ft * 4.6f) * sin(2f * PI.toFloat() * ft * 3.3f)
+                        canvas.translate(Dir.DX[flashDir[a]] * wob, Dir.DY[flashDir[a]] * wob)
+                        val red = (1f - ft).coerceIn(0f, 1f)
+                        color = blend(Color.WHITE, Palette.BUMP, red * 0.9f)
+                        // soft red halo
+                        val s = shapes[a]!!
+                        path.rewind(); s.appendTo(path, 0f, s.length, pt)
+                        fxPaint.color = Palette.BUMP
+                        fxPaint.alpha = (red * 70).toInt()
+                        fxPaint.strokeWidth = lineW * 3f
+                        canvas.drawPath(path, fxPaint)
                     }
-                    animating = true
                 }
-                drawArrow(canvas, a, offsets[a] ?: 0f, color, lineW, trace, headScale,
-                    halo = moving, trail = anims[a]?.exit == true)
+                if (pressed && pressAmt > 0f) {
+                    val s = shapes[a]!!
+                    path.rewind(); s.appendTo(path, 0f, s.length, pt)
+                    fxPaint.color = Color.WHITE
+                    fxPaint.alpha = (pressAmt * 34).toInt()
+                    fxPaint.strokeWidth = lineW * 2.8f
+                    canvas.drawPath(path, fxPaint)
+                }
+                when (k) {
+                    1 -> drawExiting(canvas, a, now, lineW, headOpt, reduce)
+                    2 -> drawArrowLive(canvas, a, bumpOffset(a, now), 1f, 1f, color, 255, lineW, headOpt, squash(a, now))
+                    else -> drawArrowLive(canvas, a, 0f, 1f, 1f, color, 255, lineW * (1f + 0.14f * pressAmt), headOpt, 0f)
+                }
                 canvas.restore()
             }
         }
 
-        if (drawSparks(canvas, now)) animating = true
+        // ---- hint: a travelling light, then a dotted guide along the escape line
+        if (hintArrow >= 0 && b.alive[hintArrow] && kind[hintArrow] == 0) {
+            val ht = (now - hintStart) / 1000f
+            if (ht < 3.4f) {
+                drawHint(canvas, hintArrow, ht, lineW, reduce)
+                animating = true
+            } else hintArrow = -1
+        }
+
+        if (drawParticles(canvas, now, lineW)) animating = true
         canvas.restore()
 
-        if (b.remaining == 0 && anims.isEmpty() && !solvedFired) {
+        if (b.remaining == 0 && allSettled() && !solvedFired) {
             solvedFired = true
             solvedAt = now
             animating = true
-            sfx?.solved()
-            postDelayed({ if (level === l) listener?.onSolved(bumps) }, 650)
+            if (demoLevels == null) {
+                haptics?.clear(this)
+                sfx?.solved(bumps == 0)
+            }
+            postDelayed({ if (level === l) listener?.onSolved(bumps) }, 700)
         }
-        if (animating || flashes.isNotEmpty()) postInvalidateOnAnimation()
+        if (animating || flashActive() || camera.isMoving) {
+            requestHighRate(true)
+            postInvalidateOnAnimation()
+        } else requestHighRate(false)
     }
 
-    /** Fling momentum and the reset-zoom animation. Returns true while moving. */
-    private fun stepCamera(now: Long): Boolean {
-        if (zoomAnimStart >= 0) {
-            val t = ((now - zoomAnimStart) / 280f).coerceIn(0f, 1f)
-            val e = easeInOut(t)
-            zoom = zoomFrom[0] + (1f - zoomFrom[0]) * e
-            tx = zoomFrom[1] * (1 - e)
-            ty = zoomFrom[2] * (1 - e)
-            if (t >= 1f) {
-                zoomAnimStart = -1L
-                zoom = 1f; tx = 0f; ty = 0f
-            }
-            clampPan()
-            notifyZoom()
-            return zoomAnimStart >= 0
-        }
-        if (abs(flingVx) > 20f || abs(flingVy) > 20f) {
-            val dt = ((now - lastFrame) / 1000f).coerceIn(0f, 0.05f)
-            lastFrame = now
-            val bx = tx
-            val by = ty
-            tx += flingVx * dt
-            ty += flingVy * dt
-            clampPan()
-            if (tx == bx) flingVx = 0f
-            if (ty == by) flingVy = 0f
-            val decay = exp(-5f * dt)
-            flingVx *= decay
-            flingVy *= decay
-            return true
-        }
-        flingVx = 0f; flingVy = 0f
+    private fun flashActive(): Boolean {
+        for (a in 0 until n) if (flashStart[a] >= 0) return true
         return false
     }
 
-    private fun drawDots(canvas: Canvas, l: Level, now: Long) {
+    private fun requestHighRate(on: Boolean) {
+        if (on == highRate) return
+        highRate = on
+        if (Build.VERSION.SDK_INT >= 35) {
+            setRequestedFrameRate(if (on) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH else View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE)
+        }
+    }
+
+    private fun pressAmount(now: Long): Float {
+        if (pressArrow < 0) return 0f
+        val inAmt = ((now - pressDown) / 70f).coerceIn(0f, 1f)
+        if (pressUp < 0) return inAmt
+        val held = ((pressUp - pressDown) / 70f).coerceIn(0f, 1f)
+        return held * (1f - ((now - pressUp) / 140f).coerceIn(0f, 1f))
+    }
+
+    private fun previewAmount(now: Long): Float {
+        if (previewArrow < 0) return 0f
+        val inAmt = ((now - previewStart) / 150f).coerceIn(0f, 1f)
+        return if (previewEnd < 0) inAmt else inAmt * (1f - ((now - previewEnd) / 200f).coerceIn(0f, 1f))
+    }
+
+    /** Arc length (from tail) at which an arrow's straight escape line reaches the board edge. */
+    private fun farEdge(a: Int): Float {
+        val b = board!!
+        val arrow = level!!.arrows[a]
+        var ahead = 0
+        var c = b.step(arrow.head, arrow.dir)
+        while (c >= 0) { ahead++; c = b.step(c, arrow.dir) }
+        return shapes[a]!!.length + (ahead + 0.5f) * cell
+    }
+
+    // ---- static layer
+
+    private fun record(l: Level, b: Board, now: Long, lineW: Float, headOpt: Float, opt: Float, hw: Boolean) {
+        recordedVersion = staticVersion
+        recordedOpt = opt
+        recordedHw = hw
+        if (hw && Build.VERSION.SDK_INT >= 29) {
+            val rn = node ?: RenderNode("arrows-static").also { node = it }
+            rn.setPosition(0, 0, width, height)
+            rn.clipToBounds = false
+            val c = rn.beginRecording()
+            drawStatic(c, l, b, now, lineW, headOpt, 0f, -1f, intro = false, live = false)
+            rn.endRecording()
+        } else {
+            val c = picture.beginRecording(width, height)
+            drawStatic(c, l, b, now, lineW, headOpt, 0f, -1f, intro = false, live = false)
+            picture.endRecording()
+        }
+    }
+
+    private fun drawRecorded(canvas: Canvas) {
+        val rn = node
+        if (recordedHw && Build.VERSION.SDK_INT >= 29 && rn != null) canvas.drawRenderNode(rn)
+        else canvas.drawPicture(picture)
+    }
+
+    /** Dots and every idle arrow. [live] = drawn directly this frame (intro, ripple, morph, zooming). */
+    private fun drawStatic(
+        c: Canvas, l: Level, b: Board, now: Long, lineW: Float, headOpt: Float,
+        introT: Float, rippleT: Float, intro: Boolean, live: Boolean,
+    ) {
+        drawDots(c, l, now, introT, rippleT, live)
+        val reduce = reduced()
+        for (a in 0 until n) {
+            if (!b.alive[a] || kind[a] != 0 || flashStart[a] >= 0 || a == pressArrow) continue
+            if (intro) {
+                val t = introT - introDelay[a]
+                if (reduce) {
+                    val alpha = (t / 260f).coerceIn(0f, 1f)
+                    if (alpha <= 0f) continue
+                    drawArrowLive(c, a, 0f, 1f, 1f, Color.WHITE, (alpha * 255).toInt(), lineW, headOpt, 0f)
+                } else {
+                    val trace = easeOutCubic((t / 340f).coerceIn(0f, 1f))
+                    if (trace <= 0f) continue
+                    val pop = easeOutBack(((t - 340f * 0.8f) / 240f).coerceIn(0f, 1f))
+                    drawArrowLive(c, a, 0f, trace, pop, Color.WHITE, 255, lineW, headOpt, 0f)
+                }
+                continue
+            }
+            linePaint.color = Color.WHITE
+            linePaint.alpha = 255
+            linePaint.strokeWidth = lineW
+            c.drawPath(bodyPaths[a]!!, linePaint)
+            val hp = headPaths[a]!!
+            hp.rewind()
+            val s = shapes[a]!!
+            buildHead(hp, s.headX, s.headY, s.dx, s.dy, headOpt, 0f)
+            headPaint.color = Color.WHITE
+            headPaint.alpha = 255
+            headPaint.strokeWidth = cell * 0.035f * headOpt
+            c.drawPath(hp, headPaint)
+        }
+    }
+
+    private fun drawDots(c: Canvas, l: Level, now: Long, introT: Float, rippleT: Float, live: Boolean) {
         val centerX = ox + l.w * cell / 2f
         val centerY = oy + l.h * cell / 2f
-        val maxR = hypot(l.w * cell / 2f, l.h * cell / 2f).coerceAtLeast(1f)
-        val rippleT = if (solvedFired) (now - solvedAt) / 1000f else -1f
-        val rippleR = rippleT * 16f * cell
+        val maxR = max(1f, hypot(l.w * cell / 2f, l.h * cell / 2f))
+        val rippleR = rippleT * 15f * cell
         val rippleFade = (1f - rippleT / 1.3f).coerceIn(0f, 1f)
-        for (c in l.mask.indices) {
-            if (!l.mask[c]) continue
-            val x = cx(c)
-            val y = cy(c)
+        val baseR = cell * 0.055f * camera.zoom.pow(-0.5f)
+        val morphK = if (live && morphStart >= 0) easeInOutCubic(((now - morphStart) / 520f).coerceIn(0f, 1f)) else 1f
+        val reduce = reduced()
+        for (cIdx in l.mask.indices) {
+            if (!l.mask[cIdx]) continue
+            var x = cx(cIdx)
+            var y = cy(cIdx)
             val edge = hypot(x - centerX, y - centerY) / maxR
             var alpha = 0.16f - 0.08f * edge
-            var r = cell * 0.055f
-            if (rippleT >= 0f && rippleFade > 0f) {
-                val d = (hypot(x - rippleX, y - rippleY) - rippleR) / (cell * 1.4f)
-                val boost = exp(-d * d) * rippleFade
-                alpha += 0.75f * boost
-                r += cell * 0.05f * boost
+            var r = baseR
+            if (live) {
+                if (introT < 600f && !reduce && morphStart < 0) {
+                    alpha *= ((introT - edge * 260f) / 220f).coerceIn(0f, 1f)
+                }
+                if (morphK < 1f) {
+                    val u = (x - ox) / (l.w * cell)
+                    val v = (y - oy) / (l.h * cell)
+                    // morphFrom is in view space; a new level starts at zoom 1, where view == world.
+                    val fx = morphFrom.left + u * morphFrom.width()
+                    val fy = morphFrom.top + v * morphFrom.height()
+                    x = fx + (x - fx) * morphK
+                    y = fy + (y - fy) * morphK
+                }
+                if (rippleT >= 0f && rippleFade > 0f) {
+                    val d = (hypot(x - rippleX, y - rippleY) - rippleR) / (cell * 1.4f)
+                    val boost = exp(-d * d) * rippleFade
+                    alpha += 0.75f * boost
+                    r += cell * 0.05f * boost
+                }
             }
             dotPaint.alpha = (alpha.coerceIn(0f, 1f) * 255).toInt()
-            canvas.drawCircle(x, y, r, dotPaint)
+            c.drawCircle(x, y, r, dotPaint)
         }
     }
 
-    private fun spawnSparks(l: Level, a: Int, at: Float, now: Long) {
-        val arrow = l.arrows[a]
-        pointAt(arrow.cells, arrow.dir, at)
-        val base = atan2(Dir.DY[arrow.dir].toFloat(), Dir.DX[arrow.dir].toFloat())
-        repeat(7) {
-            val ang = base + (Random.nextFloat() - 0.5f) * 1.9f
-            val speed = cell * (2.5f + Random.nextFloat() * 4f)
-            sparks.add(Spark(pt[0], pt[1], cos(ang) * speed, sin(ang) * speed, now, cell * (0.04f + Random.nextFloat() * 0.04f)))
-        }
-    }
+    // ---- arrows
 
-    private fun drawSparks(canvas: Canvas, now: Long): Boolean {
-        if (sparks.isEmpty()) return false
-        val it = sparks.iterator()
-        while (it.hasNext()) {
-            val s = it.next()
-            val t = (now - s.start) / 1000f
-            val life = 0.45f
-            if (t >= life) { it.remove(); continue }
-            val k = t / life
-            val travel = t * (1 - k * 0.5f)
-            sparkPaint.alpha = ((1 - k) * 230).toInt()
-            canvas.drawCircle(s.x + s.vx * travel, s.y + s.vy * travel, s.size * (1 - k * 0.6f), sparkPaint)
-        }
-        return true
-    }
-
-    /** Current slide offset (in cells) of an animating arrow, or null once the animation is over. */
-    private fun offsetOf(a: Int, anim: Anim, now: Long): Float? {
-        val t = (now - anim.start) / 1000f
-        return if (anim.exit) {
-            val p = anim.from + 9f * t + 0.5f * 90f * t * t
-            val viewSpan = (width + height) / cell + 2
-            if (p > level!!.arrows[a].length + viewSpan) null else p
-        } else {
-            val tf = anim.forwardMs / 1000f
-            val tb = tf * 1.2f + 0.05f
-            when {
-                t < tf -> anim.from + (anim.dist - anim.from) * easeOut(t / tf)
-                t < tf + tb -> anim.dist * (1f - easeInOut((t - tf) / tb))
-                else -> null
-            }
-        }
-    }
-
-    private fun drawArrow(
-        canvas: Canvas, a: Int, p: Float, color: Int, lineW: Float,
-        trace: Float, headScale: Float, halo: Boolean, trail: Boolean,
+    /**
+     * Draws an arrow slid forward by [p] px, showing the first [trace] fraction of its
+     * body (intro), with the head scaled by [pop] and squashed by [sq].
+     */
+    private fun drawArrowLive(
+        c: Canvas, a: Int, p: Float, trace: Float, pop: Float, color: Int, alpha: Int,
+        lineW: Float, headOpt: Float, sq: Float,
     ) {
-        val arrow = level!!.arrows[a]
-        val len = arrow.length
-        val end = p + (len - 1) * trace
+        val s = shapes[a]!!
+        val end = p + s.length * trace
+        path.rewind()
+        s.appendTo(path, p, end, pt)
+        linePaint.color = color
+        linePaint.alpha = alpha
+        linePaint.strokeWidth = lineW
+        c.drawPath(path, linePaint)
+        if (pop <= 0f) return
+        s.sample(end, pt2)
+        head.rewind()
+        buildHead(head, pt2[0], pt2[1], pt2[2], pt2[3], headOpt * pop, sq)
+        headPaint.color = color
+        headPaint.alpha = alpha
+        headPaint.strokeWidth = cell * 0.035f * headOpt
+        c.drawPath(head, headPaint)
+    }
 
-        // Fading afterimage behind an escaping arrow.
-        if (trail && p > 0.2f) {
-            for (k in 1..3) {
-                val s1 = p - 0.55f * (k - 1)
-                val s0 = p - 0.55f * k
-                if (s1 <= 0f) break
-                buildSegment(arrow.cells, arrow.dir, max(0f, s0), s1)
-                linePaint.color = color
-                linePaint.alpha = (255 * 0.30f / (k * k)).toInt()
-                linePaint.strokeWidth = lineW * (1f - 0.18f * k)
-                canvas.drawPath(path, linePaint)
+    /** A sleek chevron head with a slightly concave back, tip on the line's centre. */
+    private fun buildHead(p: Path, x: Float, y: Float, dx: Float, dy: Float, scale: Float, sq: Float) {
+        val along = scale * (1f - sq)
+        val across = scale * (1f + sq * 0.5f)
+        val tip = cell * 0.31f * along
+        val back = cell * 0.13f * along
+        val notch = cell * 0.04f * along
+        val half = cell * 0.25f * across
+        p.moveTo(x + dx * tip, y + dy * tip)
+        p.lineTo(x - dx * back - dy * half, y - dy * back + dx * half)
+        p.lineTo(x - dx * notch, y - dy * notch)
+        p.lineTo(x - dx * back + dy * half, y - dy * back - dx * half)
+        p.close()
+    }
+
+    /** An escaping arrow: streak trail, fade past the board edge, ring where it crossed. */
+    private fun drawExiting(c: Canvas, a: Int, now: Long, lineW: Float, headOpt: Float, reduce: Boolean) {
+        val s = shapes[a]!!
+        val p = exitOffset(a, now)
+        val end = p + s.length
+        val edge = exitEdge[a]
+        val fade = 2f * cell
+
+        // ring + a few sparks where the head crosses the edge
+        if (!ringDone[a] && end >= edge) {
+            ringDone[a] = true
+            if (!reduce) {
+                s.sample(edge, pt2)
+                spawn(1, pt2[0], pt2[1], 0f, 0f, cell * 0.62f, now)
+                val base = atan2(s.dy, s.dx)
+                for (i in 0 until 3) {
+                    val ang = base + (Random.nextFloat() - 0.5f) * 1.6f
+                    val sp = cell * (2.5f + Random.nextFloat() * 3f)
+                    spawn(0, pt2[0], pt2[1], cos(ang) * sp, sin(ang) * sp, cell * (0.035f + Random.nextFloat() * 0.03f), now)
+                }
             }
         }
 
-        buildSegment(arrow.cells, arrow.dir, p, end)
-        if (halo) {
+        // black halo so the moving line reads cleanly over neighbours
+        val haloEnd = min(end, edge + fade * 0.5f)
+        if (haloEnd > p) {
             linePaint.color = Color.BLACK
+            linePaint.alpha = 255
             linePaint.strokeWidth = lineW + cell * 0.14f
-            canvas.drawPath(path, linePaint)
+            path.rewind(); s.appendTo(path, p, haloEnd, pt)
+            c.drawPath(path, linePaint)
         }
-        linePaint.color = color
+
+        // light-streak trail behind the tail, longer at speed
+        if (!reduce) {
+            val trail = min(2.4f * cell, exitSpeed(a, now) * 0.03f)
+            if (trail > cell * 0.05f) {
+                fxPaint.strokeCap = Paint.Cap.BUTT
+                fxPaint.color = Color.WHITE
+                val slices = 8
+                for (k in 0 until slices) {
+                    val s1 = p - trail * k / slices
+                    val s0 = p - trail * (k + 1) / slices
+                    val f = 1f - (k + 0.5f) / slices
+                    val al = 0.34f * f * f * edgeFade((s0 + s1) / 2f, edge, fade)
+                    if (al <= 0.01f) continue
+                    path.rewind(); s.appendTo(path, s0, s1, pt)
+                    fxPaint.alpha = (al * 255).toInt()
+                    fxPaint.strokeWidth = lineW * (0.55f + 0.4f * f)
+                    c.drawPath(path, fxPaint)
+                }
+                fxPaint.strokeCap = Paint.Cap.ROUND
+            }
+        }
+
+        // body: full strength inside the board, fading over [edge, edge + fade]
+        linePaint.color = Color.WHITE
         linePaint.strokeWidth = lineW
-        canvas.drawPath(path, linePaint)
-
-        if (headScale <= 0f) return
-        pointAt(arrow.cells, arrow.dir, end)
-        val ex = pt[0]
-        val ey = pt[1]
-        val dx = Dir.DX[arrow.dir].toFloat()
-        val dy = Dir.DY[arrow.dir].toFloat()
-        val tip = cell * 0.30f * headScale
-        val back = cell * 0.12f * headScale
-        val half = cell * 0.24f * headScale
-        head.reset()
-        head.moveTo(ex + dx * tip, ey + dy * tip)
-        head.lineTo(ex - dx * back - dy * half, ey - dy * back + dx * half)
-        head.lineTo(ex - dx * back + dy * half, ey - dy * back - dx * half)
-        head.close()
-        if (halo) {
-            headPaint.color = Color.BLACK
-            headPaint.strokeWidth = cell * 0.14f
-            canvas.drawPath(head, headPaint)
+        val inside = min(end, edge)
+        if (inside > p) {
+            linePaint.alpha = 255
+            path.rewind(); s.appendTo(path, p, inside, pt)
+            c.drawPath(path, linePaint)
         }
-        headPaint.color = color
-        headPaint.strokeWidth = cell * 0.03f
-        canvas.drawPath(head, headPaint)
-    }
-
-    /** Builds the polyline of an arrow's path between offsets [s0] and [s1] (in cells). */
-    private fun buildSegment(cells: IntArray, dir: Int, s0: Float, s1: Float) {
-        val len = cells.size
-        path.reset()
-        pointAt(cells, dir, s0)
-        path.moveTo(pt[0], pt[1])
-        var i = floor(s0).toInt() + 1
-        while (i < s1 && i <= len - 1) {
-            pointAt(cells, dir, i.toFloat())
-            path.lineTo(pt[0], pt[1])
-            i++
+        if (end > edge) {
+            linePaint.strokeCap = Paint.Cap.BUTT
+            val slices = 14
+            for (k in 0 until slices) {
+                val s0 = max(p, edge + fade * k / slices)
+                val s1 = min(end, edge + fade * (k + 1) / slices)
+                if (s1 <= s0) continue
+                linePaint.alpha = (255 * (1f - (k + 0.5f) / slices)).toInt()
+                path.rewind(); s.appendTo(path, s0, s1, pt)
+                c.drawPath(path, linePaint)
+            }
+            linePaint.strokeCap = Paint.Cap.ROUND
         }
-        pointAt(cells, dir, s1)
-        path.lineTo(pt[0], pt[1])
-    }
-
-    /** Position along the arrow's body, continuing straight out past the head. */
-    private fun pointAt(cells: IntArray, dir: Int, s: Float) {
-        val len = cells.size
-        if (s <= len - 1) {
-            val i = floor(s).toInt().coerceIn(0, len - 1)
-            val f = s - i
-            val c0 = cells[i]
-            val c1 = cells[min(i + 1, len - 1)]
-            pt[0] = cx(c0) + (cx(c1) - cx(c0)) * f
-            pt[1] = cy(c0) + (cy(c1) - cy(c0)) * f
-        } else {
-            val e = s - (len - 1)
-            val hc = cells[len - 1]
-            pt[0] = cx(hc) + Dir.DX[dir] * e * cell
-            pt[1] = cy(hc) + Dir.DY[dir] * e * cell
+        val ha = edgeFade(end, edge, fade)
+        if (ha > 0f) {
+            s.sample(end, pt2)
+            head.rewind()
+            buildHead(head, pt2[0], pt2[1], pt2[2], pt2[3], headOpt, 0f)
+            headPaint.color = Color.WHITE
+            headPaint.alpha = (ha * 255).toInt()
+            headPaint.strokeWidth = cell * 0.035f * headOpt
+            c.drawPath(head, headPaint)
         }
     }
+
+    private fun edgeFade(s: Float, edge: Float, fade: Float) = (1f - (s - edge) / fade).coerceIn(0f, 1f)
+
+    // ---- hint and guides
+
+    private fun drawHint(c: Canvas, a: Int, ht: Float, lineW: Float, reduce: Boolean) {
+        val s = shapes[a]!!
+        val far = farEdge(a)
+        val fadeOut = (1f - (ht - 2.9f) / 0.5f).coerceIn(0f, 1f)
+        // soft persistent glow so the arrow is identifiable
+        path.rewind(); s.appendTo(path, 0f, s.length, pt)
+        fxPaint.color = Color.WHITE
+        fxPaint.alpha = (fadeOut * min(1f, ht / 0.2f) * 28).toInt()
+        fxPaint.strokeWidth = lineW * 3.2f
+        c.drawPath(path, fxPaint)
+        if (reduce) {
+            drawGuide(c, s, s.length + 0.5f * cell, far, 0.45f * fadeOut, lineW)
+            return
+        }
+        // Light runs tail -> head -> along the escape line, twice.
+        val cycle = 1.45f
+        val ph = (ht % cycle) / cycle
+        val pos = easeInOut(min(1f, ph / 0.85f)) * far
+        val lightA = fadeOut * (if (ht > cycle * 2) 0f else 1f) * (1f - max(0f, (ph - 0.85f) / 0.15f))
+        if (lightA > 0f) {
+            val len = 0.9f * cell
+            for (layer in 0 until 3) {
+                path.rewind(); s.appendTo(path, max(0f, pos - len), pos, pt)
+                fxPaint.color = Color.WHITE
+                fxPaint.alpha = (lightA * (0.10f + layer * 0.12f) * 255).toInt()
+                fxPaint.strokeWidth = lineW * (3.4f - layer * 1.1f)
+                c.drawPath(path, fxPaint)
+            }
+        }
+        // guide dots appear as the light passes them, then stay until the hint fades
+        val reveal = if (ht > cycle) far else pos
+        drawGuide(c, s, s.length + 0.5f * cell, min(reveal, far), 0.5f * fadeOut, lineW)
+    }
+
+    /** Dots along an arrow's escape line between arc lengths [from] and [to]. */
+    private fun drawGuide(c: Canvas, s: ArrowShape, from: Float, to: Float, alpha: Float, lineW: Float) {
+        if (alpha <= 0f) return
+        var at = from
+        val gap = 0.5f * cell
+        dotPaint.alpha = (alpha * 255).toInt()
+        while (at <= to + 0.01f) {
+            s.sample(at, pt2)
+            c.drawCircle(pt2[0], pt2[1], lineW * 0.42f, dotPaint)
+            at += gap
+        }
+    }
+
+    private fun drawParticles(c: Canvas, now: Long, lineW: Float): Boolean {
+        var any = false
+        for (i in 0 until pCap) {
+            if (!pAlive[i]) continue
+            val t = (now - pStart[i]) / 1000f
+            if (pKind[i] == 1) {
+                val life = 0.42f
+                if (t >= life) { pAlive[i] = false; continue }
+                val k = max(0f, t / life)
+                fxPaint.color = Color.WHITE
+                fxPaint.alpha = ((1f - k) * (1f - k) * 150).toInt()
+                fxPaint.strokeWidth = lineW * 0.32f * (1f - k * 0.5f)
+                c.drawCircle(pX[i], pY[i], pSize[i] * easeOut(k), fxPaint)
+            } else {
+                val life = 0.4f
+                if (t >= life) { pAlive[i] = false; continue }
+                val k = max(0f, t / life)
+                val travel = max(0f, t) * (1 - k * 0.5f)
+                dotPaint.alpha = ((1 - k) * 200).toInt()
+                c.drawCircle(pX[i] + pVx[i] * travel, pY[i] + pVy[i] * travel, pSize[i] * (1 - k * 0.6f), dotPaint)
+            }
+            any = true
+        }
+        return any
+    }
+
+    // ---- easing
 
     private fun easeOut(t: Float) = 1 - (1 - t) * (1 - t)
+    private fun easeOutCubic(t: Float) = 1 - (1 - t) * (1 - t) * (1 - t)
     private fun easeInOut(t: Float) = if (t < 0.5f) 2 * t * t else 1 - (-2 * t + 2) * (-2 * t + 2) / 2
+    private fun easeInOutCubic(t: Float) = if (t < 0.5f) 4 * t * t * t else 1 - (-2 * t + 2).pow(3) / 2
     private fun easeOutBack(t: Float): Float {
         if (t <= 0f) return 0f
-        val c1 = 1.7f
+        val c1 = 1.5f
         val c3 = c1 + 1
         val u = t - 1
         return 1 + c3 * u * u * u + c1 * u * u
@@ -735,10 +1149,5 @@ class GameView(context: Context) : View(context) {
         val g = (Color.green(a) + (Color.green(b) - Color.green(a)) * k).toInt()
         val bl = (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * k).toInt()
         return Color.rgb(r, g, bl)
-    }
-
-    private companion object {
-        /** (stroke width in cells, alpha) for the layered hint glow. */
-        val GLOW_LAYERS = listOf(1.0f to 0.05f, 0.72f to 0.08f, 0.48f to 0.14f, 0.32f to 0.22f)
     }
 }

@@ -1,5 +1,10 @@
 # Arrow Unwind: 10× polish plan
 
+> **Status: implemented.** All phases below are in the app. The decisions were: ambience
+> off by default, long-press preview included, double-tap zoom included. Automated checks
+> cover gameplay, gestures, transitions and audio quality; frame rate, haptics and the
+> real pinch gesture still need a check on a physical phone.
+
 Goal: make the game feel far more beautiful, fluid and calming **without changing its
 identity**. It stays white lines on true black, thin and minimal, with one colour (the
 red bump flash). Every item below either removes a rough edge or adds motion and sound

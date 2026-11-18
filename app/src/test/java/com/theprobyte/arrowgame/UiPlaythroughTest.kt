@@ -231,23 +231,69 @@ class UiPlaythroughTest {
 
         // Reset button returns to the whole board.
         fit.performClick()
-        play(root, 500)
+        play(root, 800)
         assertEquals(1f, game.zoomForTest, 0.001f)
         assertEquals(View.GONE, fit.visibility)
     }
 
     @Test
-    fun soundEffectsAreSynthesized() {
+    fun longPressPreviewDoubleTapZoomAndRubberBand() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
-        val dir = File(activity.cacheDir, "sfx")
-        val names = listOf("pluck", "thud", "chime", "tick", "cleared")
-        val deadline = System.currentTimeMillis() + 10_000
-        while (names.any { !File(dir, "$it.wav").exists() } && System.currentTimeMillis() < deadline) Thread.sleep(50)
-        Thread.sleep(200)
-        for (n in names) {
-            val f = File(dir, "$n.wav")
-            assertTrue("$n.wav missing", f.exists() && f.length() > 1000)
-            shotDir?.let { f.copyTo(File(it, "$n.wav"), overwrite = true) }
-        }
+        val root = activity.window.decorView
+        activity.startLevel(300)
+        play(root, 1600)
+        val game = find(root, GameView::class.java)!!
+        val board = game.boardForTest!!
+
+        // Long-press on a blocked arrow previews its path and does not fire it.
+        val blocked = board.level.arrows.indices.first { board.alive[it] && !board.canExit(it) }
+        val (bx, by) = game.cellCenterForTest(board.level.arrows[blocked].head)
+        val t = SystemClock.uptimeMillis()
+        game.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, bx, by, t))
+        play(root, 520)
+        frame(root, "14-long-press-preview")
+        game.dispatchTouchEvent(event(MotionEvent.ACTION_UP, bx, by, t))
+        play(root, 400)
+        assertTrue(board.alive[blocked])
+        assertNotNull("a long press must not count as a bump", findText(root, "LEVEL 300"))
+
+        // Rubber band: at the whole-board view a drag stretches, then springs back.
+        val before = game.cellCenterForTest(0)
+        drag(game, game.width * 0.5f, game.height * 0.5f, game.width * 0.3f, 0f)
+        play(root, 900)
+        val after = game.cellCenterForTest(0)
+        assertEquals(before.first, after.first, 1.5f)
+
+        // Double-tap empty space (the corner padding) zooms in, again zooms out.
+        tap(game, 4f, 4f); idle(80); tap(game, 4f, 4f)
+        play(root, 900)
+        assertTrue("double-tap did not zoom: ${game.zoomForTest}", game.zoomForTest > 2f)
+        tap(game, 4f, 4f); idle(80); tap(game, 4f, 4f)
+        play(root, 900)
+        assertEquals(1f, game.zoomForTest, 0.01f)
+    }
+
+    @Test
+    fun settingsSheetAndLevelTransition() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val root = activity.window.decorView
+        play(root, 600)
+        findText(root, "SETTINGS")!!.performClick()
+        play(root, 500)
+        frame(root, "15-settings")
+        assertNotNull(findText(root, "Ambience"))
+        assertNotNull(findText(root, "Reduce motion"))
+        findText(root, "DONE")!!.performClick()
+        play(root, 400)
+
+        findText(root, "PLAY")!!.performClick()
+        play(root, 1200)
+        val game = find(root, GameView::class.java)!!
+        solve(root, game, null)
+        findText(root, "NEXT LEVEL")!!.performClick()
+        play(root, 220)
+        frame(root, "16-next-level-morph")
+        play(root, 1200)
+        assertNotNull(findText(root, "LEVEL 2"))
     }
 }

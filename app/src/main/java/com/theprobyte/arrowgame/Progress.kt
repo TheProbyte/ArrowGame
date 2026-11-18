@@ -32,9 +32,19 @@ class Progress(context: Context) {
         get() = prefs.getBoolean("haptics", true)
         set(v) = prefs.edit().putBoolean("haptics", v).apply()
 
-    var sound: Boolean
-        get() = prefs.getBoolean("sound", true)
-        set(v) = prefs.edit().putBoolean("sound", v).apply()
+    /** Sound effects volume 0..1 (players who had sound switched off keep it off). */
+    var effectsVolume: Float
+        get() = prefs.getFloat("effectsVolume", if (prefs.getBoolean("sound", true)) 0.8f else 0f)
+        set(v) = prefs.edit().putFloat("effectsVolume", v).apply()
+
+    /** Ambient pad volume 0..1; off by default. */
+    var ambienceVolume: Float
+        get() = prefs.getFloat("ambienceVolume", 0f)
+        set(v) = prefs.edit().putFloat("ambienceVolume", v).apply()
+
+    var reduceMotion: Boolean
+        get() = prefs.getBoolean("reduceMotion", false)
+        set(v) = prefs.edit().putBoolean("reduceMotion", v).apply()
 
     var randomSolved: Int
         get() = prefs.getInt("randomSolved", 0)

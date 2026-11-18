@@ -1,190 +1,118 @@
 package com.theprobyte.arrowgame
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.SoundPool
-import java.io.File
-import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.exp
-import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.random.Random
+import android.media.AudioManager
+import com.theprobyte.arrowgame.audio.AudioEngine
+import com.theprobyte.arrowgame.audio.Music
+import com.theprobyte.arrowgame.audio.Synth
 
 /**
- * Soft, synthesized sound effects: no audio assets, everything is generated once
- * at startup and played through a SoundPool. Kept quiet and mellow on purpose.
+ * Game-facing sound: maps game events to musical notes ([Music]) and plays them on the
+ * live synthesizer ([AudioEngine]). Calm by design: soft mallets, a little room reverb,
+ * nothing sharp. Sound effects never request audio focus, so the player's own music
+ * keeps playing alongside.
  */
 class Sfx(context: Context) {
 
-    var enabled = true
+    private val engine = AudioEngine(context)
+    private val music = Music()
+    private val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val chord = FloatArray(4)
+    private var otherMusicPlaying = false
 
-    private val pool = SoundPool.Builder()
-        .setMaxStreams(8)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_GAME)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build(),
-        )
-        .build()
+    /** Effects volume 0..1 (0 = off). */
+    var effectsVolume = 0.8f
+        set(v) {
+            field = v.coerceIn(0f, 1f)
+            val g = field
+            engine.post { it.effectsGain = g }
+        }
 
-    @Volatile private var pluck = 0
-    @Volatile private var thud = 0
-    @Volatile private var chime = 0
-    @Volatile private var tick = 0
-    @Volatile private var cleared = 0
-    private var lastNote = -1
+    /** Ambience volume 0..1 (0 = off). */
+    var ambienceVolume = 0f
+        set(v) {
+            field = v.coerceIn(0f, 1f)
+            applyAmbience()
+        }
 
     init {
-        val dir = File(context.cacheDir, "sfx").apply { mkdirs() }
-        Thread {
-            pluck = load(dir, "pluck", synthPluck())
-            thud = load(dir, "thud", synthThud())
-            chime = load(dir, "chime", synthChime())
-            tick = load(dir, "tick", synthTick())
-            cleared = load(dir, "cleared", synthCleared())
-        }.start()
+        engine.post { it.effectsGain = 0.8f }
     }
 
-    /** An arrow escaped. Notes climb a pentatonic scale as the board empties. */
-    fun escape(fractionCleared: Float) {
-        if (!enabled || pluck == 0) return
-        var idx = (fractionCleared * (SCALE.size - 1) + Random.nextInt(-1, 2)).toInt().coerceIn(0, SCALE.size - 1)
-        if (idx == lastNote) idx = (idx + if (idx < SCALE.size - 1) 1 else -1)
-        lastNote = idx
-        pool.play(pluck, 0.55f, 0.55f, 1, 0, rate(SCALE[idx]))
+    private val fxOn get() = effectsVolume > 0.001f
+
+    private fun applyAmbience() {
+        val g = if (otherMusicPlaying) 0f else ambienceVolume
+        music.padChord(chord)
+        val hz = chord.copyOf()
+        engine.post { it.ambienceGain = g; it.pad.chord(hz) }
     }
 
-    fun bump() {
-        if (!enabled || thud == 0) return
-        pool.play(thud, 0.6f, 0.6f, 1, 0, 0.92f + Random.nextFloat() * 0.16f)
+    fun onResume() {
+        // Stay out of the way if the player is already listening to something.
+        otherMusicPlaying = audio?.isMusicActive == true
+        engine.onResume()
+        applyAmbience()
     }
 
-    fun hint() {
-        if (enabled && chime != 0) pool.play(chime, 0.45f, 0.45f, 1, 0, 1f)
+    fun onPause() = engine.onPause()
+
+    fun release() = engine.release()
+
+    fun levelStarted(seed: Long, arrows: Int) {
+        music.start(seed, arrows)
+        applyAmbience()
+    }
+
+    /** An arrow escaped. [pan] -1..1, [height] 0 bottom .. 1 top. */
+    fun escape(pan: Float, height: Float, dir: Int, length: Int) {
+        val note = music.escapeNote(height, dir, length)
+        val bright = (0.85f - length * 0.05f).coerceIn(0.35f, 0.85f)
+        if (fxOn) engine.post { it.mallet(Synth.midiToHz(note.toFloat()), 0.85f, pan * 0.7f, bright) }
+        if (ambienceVolume > 0f) applyAmbience() // follow chord changes
+    }
+
+    /** A sliding arrow hit its blocker after travelling [travelled] cells. */
+    fun bump(pan: Float, travelled: Float) {
+        if (!fxOn) return
+        val base = Synth.midiToHz(music.bumpNote().toFloat())
+        val f = base * (1f + 0.035f * travelled.coerceIn(0f, 6f))
+        val sym = Synth.midiToHz((music.bumpNote() + 24).toFloat())
+        engine.post {
+            it.tok(f, 0.9f, pan * 0.6f)
+            it.mallet(sym, 0.16f, -pan * 0.3f, 0.2f, delayMs = 35f) // the blocker answers, very softly
+        }
+    }
+
+    fun hint(pan: Float) {
+        if (!fxOn) return
+        val (a, b) = music.hintNotes().let { it[0] to it[1] }
+        engine.post {
+            it.glass(Synth.midiToHz(a.toFloat()), 0.55f, pan * 0.6f)
+            it.glass(Synth.midiToHz(b.toFloat()), 0.45f, pan * 0.6f, delayMs = 140f)
+        }
+    }
+
+    fun solved(perfect: Boolean) {
+        if (!fxOn) return
+        val notes = music.cadence()
+        val root = music.root
+        engine.post { s ->
+            s.glass(Synth.midiToHz((root - 12).toFloat()), 0.5f, 0f)
+            notes.forEachIndexed { i, m ->
+                val pan = -0.6f + 1.2f * i / (notes.size - 1)
+                s.mallet(Synth.midiToHz(m.toFloat()), 0.75f - i * 0.05f, pan, 0.55f, delayMs = 90f + i * 95f)
+            }
+            if (perfect) s.glass(Synth.midiToHz((root + 36).toFloat()), 0.35f, 0.3f, delayMs = 90f + notes.size * 95f + 160f)
+        }
     }
 
     fun tap() {
-        if (enabled && tick != 0) pool.play(tick, 0.35f, 0.35f, 0, 0, 1f)
+        if (fxOn) engine.post { it.click(0.8f) }
     }
 
-    fun solved() {
-        lastNote = -1
-        if (enabled && cleared != 0) pool.play(cleared, 0.6f, 0.6f, 2, 0, 1f)
-    }
-
-    fun release() = pool.release()
-
-    // ----------------------------------------------------------- synthesis
-
-    private fun load(dir: File, name: String, samples: FloatArray): Int {
-        val f = File(dir, "$name.wav")
-        writeWav(f, samples)
-        return pool.load(f.path, 1)
-    }
-
-    private fun rate(semitones: Int) = 2.0.pow(semitones / 12.0).toFloat()
-
-    private companion object {
-        const val SR = 44_100
-
-        /** Semitone offsets from C5: a major pentatonic scale over a bit more than an octave. */
-        val SCALE = intArrayOf(-5, -3, 0, 2, 4, 7, 9, 12)
-
-        fun samples(seconds: Float) = FloatArray((SR * seconds).toInt())
-
-        fun tone(out: FloatArray, start: Float, freq: Double, amp: Float, attack: Float, decay: Float) {
-            val s0 = (start * SR).toInt()
-            for (i in s0 until out.size) {
-                val t = (i - s0).toFloat() / SR
-                val env = (1 - exp(-t / attack)) * exp(-t / decay)
-                if (t > 0.05f && env < 0.0005f) break
-                val w = 2 * PI * freq * t
-                out[i] += amp * env * (
-                    sin(w).toFloat() +
-                        0.22f * exp(-t / (decay * 0.25f)) * sin(2 * w).toFloat() +
-                        0.06f * exp(-t / (decay * 0.12f)) * sin(3 * w).toFloat()
-                    )
-            }
-        }
-
-        /** Mellow kalimba-like pluck on C5. */
-        fun synthPluck(): FloatArray {
-            val out = samples(1.1f)
-            tone(out, 0f, 523.25, 0.32f, 0.004f, 0.30f)
-            return normalize(out, 0.32f)
-        }
-
-        /** A soft, low "tum" with a little pitch drop. */
-        fun synthThud(): FloatArray {
-            val out = samples(0.3f)
-            var phase = 0.0
-            for (i in out.indices) {
-                val t = i.toFloat() / SR
-                val f = 85.0 + 120.0 * exp(-t / 0.05)
-                phase += 2 * PI * f / SR
-                val env = (1 - exp(-t / 0.003f)) * exp(-t / 0.07f)
-                out[i] = env * (sin(phase).toFloat() + 0.15f * sin(2 * phase).toFloat())
-            }
-            return normalize(out, 0.42f)
-        }
-
-        /** Two gentle notes for a hint. */
-        fun synthChime(): FloatArray {
-            val out = samples(1.3f)
-            tone(out, 0f, 783.99, 0.25f, 0.006f, 0.35f)   // G5
-            tone(out, 0.11f, 1046.5, 0.22f, 0.006f, 0.45f) // C6
-            return normalize(out, 0.26f)
-        }
-
-        /** A barely-there click for buttons. */
-        fun synthTick(): FloatArray {
-            val out = samples(0.06f)
-            for (i in out.indices) {
-                val t = i.toFloat() / SR
-                out[i] = (1 - exp(-t / 0.001f)) * exp(-t / 0.012f) * sin(2 * PI * 1350 * t).toFloat()
-            }
-            return normalize(out, 0.14f)
-        }
-
-        /** A slow rising arpeggio over a soft pad when a board is cleared. */
-        fun synthCleared(): FloatArray {
-            val out = samples(2.6f)
-            val notes = doubleArrayOf(523.25, 659.25, 783.99, 1046.5) // C5 E5 G5 C6
-            notes.forEachIndexed { i, f -> tone(out, i * 0.11f, f, 0.22f, 0.005f, 0.55f + i * 0.1f) }
-            // pad: C4 + G4 with a slow swell
-            for (i in out.indices) {
-                val t = i.toFloat() / SR
-                val env = (1 - exp(-t / 0.35f)) * exp(-t / 0.9f)
-                out[i] += 0.07f * env * (sin(2 * PI * 261.63 * t) + sin(2 * PI * 392.0 * t)).toFloat()
-            }
-            return normalize(out, 0.36f)
-        }
-
-        fun normalize(x: FloatArray, peak: Float): FloatArray {
-            var m = 0f
-            for (v in x) m = maxOf(m, abs(v))
-            if (m > 0f) for (i in x.indices) x[i] = x[i] / m * peak
-            // short fade-out so nothing clicks at the end
-            val fade = minOf(x.size, SR / 100)
-            for (k in 0 until fade) x[x.size - 1 - k] *= k.toFloat() / fade
-            return x
-        }
-
-        fun writeWav(file: File, x: FloatArray) {
-            val data = ByteBuffer.allocate(x.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-            for (v in x) data.putShort((v.coerceIn(-1f, 1f) * 32767).toInt().toShort())
-            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-                put("RIFF".toByteArray()); putInt(36 + x.size * 2); put("WAVE".toByteArray())
-                put("fmt ".toByteArray()); putInt(16); putShort(1); putShort(1)
-                putInt(SR); putInt(SR * 2); putShort(2); putShort(16)
-                put("data".toByteArray()); putInt(x.size * 2)
-            }
-            FileOutputStream(file).use { it.write(header.array()); it.write(data.array()) }
-        }
+    /** A barely audible breath for screen transitions. */
+    fun whoosh() {
+        if (fxOn) engine.post { it.air(0.5f) }
     }
 }

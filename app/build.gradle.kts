@@ -64,5 +64,6 @@ dependencies {
 // Pass -Pshots=<dir> to save UI screenshots from the Robolectric playthrough test.
 tasks.withType<Test>().configureEach {
     (project.findProperty("shots") as String?)?.let { systemProperty("arrowgame.shots", it) }
+    (project.findProperty("audio") as String?)?.let { systemProperty("arrowgame.audio", it) }
     testLogging { events("passed", "failed"); showStandardStreams = true }
 }

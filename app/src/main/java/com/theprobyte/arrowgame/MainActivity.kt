@@ -1,12 +1,17 @@
 package com.theprobyte.arrowgame
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.res.ColorStateList
+import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -21,13 +26,23 @@ import android.widget.TextView
 import com.theprobyte.arrowgame.game.Level
 import com.theprobyte.arrowgame.game.LevelCatalog
 import com.theprobyte.arrowgame.game.LevelCatalog.RandomSize
+import com.theprobyte.arrowgame.ui.LineSlider
+import com.theprobyte.arrowgame.ui.PillToggle
+import com.theprobyte.arrowgame.ui.StatusLine
+import com.theprobyte.arrowgame.ui.TileDrawable
+import com.theprobyte.arrowgame.ui.pressSpring
 
 class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
     private lateinit var progress: Progress
-    private lateinit var sfx: Sfx
+    internal lateinit var sfx: Sfx
+    private lateinit var haptics: Haptics
     private var onBack: (() -> Unit)? = null
+    private var current: View? = null
+    private var gameScreen: GameScreen? = null
+    /** A level solved for the first time: its tile wipes in when the grid next opens. */
+    private var freshlySolved = -1
 
     private val dp get() = resources.displayMetrics.density
     private val light: Typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
@@ -36,11 +51,26 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         progress = Progress(this)
-        sfx = Sfx(this).apply { enabled = progress.sound }
+        sfx = Sfx(this).apply {
+            effectsVolume = progress.effectsVolume
+            ambienceVolume = progress.ambienceVolume
+        }
+        haptics = Haptics(this).apply { enabled = progress.haptics }
         root = FrameLayout(this).apply { setBackgroundColor(Palette.BG) }
         setContentView(root)
         goEdgeToEdge()
+        root.post { preferHighRefreshRate() }
         showMenu()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        sfx.onResume()
+    }
+
+    override fun onPause() {
+        sfx.onPause()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -70,21 +100,50 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Asks for the panel's fastest mode at the current resolution (e.g. 120 Hz). */
+    private fun preferHighRefreshRate() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val d = try { root.display } catch (_: RuntimeException) { null } ?: return
+        val cur = d.mode
+        val best = d.supportedModes
+            .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .maxByOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         val b = onBack
         if (b != null) b() else super.onBackPressed()
     }
 
+    private val reduce get() = progress.reduceMotion || !ValueAnimator.areAnimatorsEnabled()
+
+    /** Crossfades to [view]: the old screen drifts up and fades as the new one settles in. */
     private fun setScreen(view: View, back: (() -> Unit)?) {
-        root.removeAllViews()
+        val old = current
+        current = view
+        if (old != null) {
+            old.isEnabled = false
+            if (reduce) root.removeView(old)
+            else old.animate().alpha(0f).scaleX(1.015f).scaleY(1.015f).setDuration(180)
+                .withEndAction { root.removeView(old) }.start()
+            sfx.whoosh()
+        }
         root.addView(view, FrameLayout.LayoutParams(-1, -1))
         onBack = back
         view.alpha = 0f
-        view.scaleX = 0.985f
-        view.scaleY = 0.985f
-        view.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240)
+        if (!reduce) { view.scaleX = 0.985f; view.scaleY = 0.985f }
+        view.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(if (reduce) 120 else 260)
+            .setStartDelay(if (old != null && !reduce) 60 else 0)
             .setInterpolator(DecelerateInterpolator()).start()
+        if (view !== gameScreen?.frame) gameScreen = null
+    }
+
+    private fun windowRect(v: View): RectF {
+        val loc = IntArray(2)
+        v.getLocationInWindow(loc)
+        return RectF(loc[0].toFloat(), loc[1].toFloat(), (loc[0] + v.width).toFloat(), (loc[1] + v.height).toFloat())
     }
 
     // ------------------------------------------------------------------ menu
@@ -95,6 +154,7 @@ class MainActivity : Activity() {
         // A dimmed board that plays itself behind the title.
         val demo = GameView(this).apply {
             alpha = 0.16f
+            reduceMotion = progress.reduceMotion
             demoLevels = { LevelCatalog.random(RandomSize.MEDIUM, System.nanoTime()) }
         }
         frame.addView(demo, FrameLayout.LayoutParams(-1, -1))
@@ -110,12 +170,8 @@ class MainActivity : Activity() {
             setPadding(px(32), px(24), px(32), px(24))
         }
         col.addView(space(), LinearLayout.LayoutParams(1, 0, 1f))
-        col.addView(text("ARROW", 44f, Palette.TEXT, light).apply {
-            gravity = Gravity.CENTER; letterSpacing = 0.42f
-        })
-        col.addView(text("UNWIND", 44f, Palette.TEXT, light).apply {
-            gravity = Gravity.CENTER; letterSpacing = 0.42f
-        })
+        col.addView(text("ARROW", 44f, Palette.TEXT, light).apply { gravity = Gravity.CENTER; letterSpacing = 0.42f })
+        col.addView(text("UNWIND", 44f, Palette.TEXT, light).apply { gravity = Gravity.CENTER; letterSpacing = 0.42f })
         col.addView(View(this).apply { setBackgroundColor(Palette.LINE) },
             LinearLayout.LayoutParams(px(36), px(1)).apply { topMargin = px(18); bottomMargin = px(14) })
         col.addView(text("TAP  ·  UNTANGLE  ·  ESCAPE", 11f, Palette.TEXT_DIM, medium).apply {
@@ -123,31 +179,15 @@ class MainActivity : Activity() {
         })
         col.addView(space(), LinearLayout.LayoutParams(1, 0, 1.3f))
 
-        val current = progress.currentLevel()
+        val currentLevel = progress.currentLevel()
         val allDone = progress.solvedCount() >= LevelCatalog.COUNT
-        col.addView(button(if (allDone) "PLAY" else "PLAY  ·  LEVEL $current", primary = true) {
-            startLevel(current)
+        col.addView(button(if (allDone) "PLAY" else "PLAY  ·  LEVEL $currentLevel", primary = true) {
+            val from = demo.boardRectOnScreen(RectF()).also { it.offset(windowRect(demo).left, windowRect(demo).top) }
+            startLevel(currentLevel, from)
         }, wideParams())
         col.addView(button("LEVELS") { showLevelSelect() }, wideParams())
         col.addView(button("RANDOM PUZZLE") { showRandomMenu() }, wideParams())
-        // Sound and vibration toggles side by side.
-        val toggles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val soundBtn = button(soundLabel()) {}
-        soundBtn.setOnClickListener {
-            progress.sound = !progress.sound
-            sfx.enabled = progress.sound
-            soundBtn.text = soundLabel()
-            sfx.tap()
-        }
-        val hapticBtn = button(hapticLabel()) {}
-        hapticBtn.setOnClickListener {
-            progress.haptics = !progress.haptics
-            hapticBtn.text = hapticLabel()
-            sfx.tap()
-        }
-        toggles.addView(soundBtn, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = px(5) })
-        toggles.addView(hapticBtn, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = px(5) })
-        col.addView(toggles, wideParams())
+        col.addView(button("SETTINGS") { showSettings(frame) }, wideParams())
         col.addView(space(), LinearLayout.LayoutParams(1, px(28)))
         col.addView(text(
             "${progress.solvedCount()} / ${LevelCatalog.COUNT} SOLVED     ★ ${progress.perfectCount()} PERFECT",
@@ -157,15 +197,94 @@ class MainActivity : Activity() {
         setScreen(frame, null)
     }
 
-    private fun hapticLabel() = "VIBRATION  " + if (progress.haptics) "ON" else "OFF"
-    private fun soundLabel() = "SOUND  " + if (progress.sound) "ON" else "OFF"
+    // -------------------------------------------------------------- settings
+
+    private fun showSettings(host: FrameLayout) {
+        val scrim = FrameLayout(this).apply {
+            setBackgroundColor(0xB3000000.toInt())
+            isClickable = true
+        }
+        val sheet = vertical().apply {
+            background = GradientDrawable().apply {
+                setColor(Palette.BG)
+                cornerRadii = floatArrayOf(28 * dp, 28 * dp, 28 * dp, 28 * dp, 0f, 0f, 0f, 0f)
+                setStroke((1 * dp).toInt().coerceAtLeast(1), Palette.LINE)
+            }
+            setPadding(px(28), px(26), px(28), px(28))
+            isClickable = true
+        }
+        sheet.addView(text("SETTINGS", 13f, Palette.TEXT, medium).apply { letterSpacing = 0.3f; setPadding(0, 0, 0, px(14)) })
+
+        fun label(t: String) = text(t, 15f, Palette.TEXT, light)
+
+        // Effects volume
+        val fxLabel = label("")
+        fun fxText(v: Float) = "Sound effects" + if (v <= 0.001f) "  ·  off" else ""
+        fxLabel.text = fxText(progress.effectsVolume)
+        sheet.addView(fxLabel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
+        sheet.addView(LineSlider(this).apply {
+            value = progress.effectsVolume
+            onChange = { v -> sfx.effectsVolume = v; fxLabel.text = fxText(v) }
+            onRelease = { v -> progress.effectsVolume = v; sfx.tap() }
+        }, LinearLayout.LayoutParams(-1, px(44)))
+
+        // Ambience volume
+        val ambLabel = label("")
+        fun ambText(v: Float) = "Ambience" + if (v <= 0.001f) "  ·  off" else ""
+        ambLabel.text = ambText(progress.ambienceVolume)
+        sheet.addView(ambLabel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
+        sheet.addView(LineSlider(this).apply {
+            value = progress.ambienceVolume
+            onChange = { v -> sfx.ambienceVolume = v; ambLabel.text = ambText(v) }
+            onRelease = { v -> progress.ambienceVolume = v }
+        }, LinearLayout.LayoutParams(-1, px(44)))
+
+        fun toggleRow(title: String, initial: Boolean, onToggle: (Boolean) -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(label(title), LinearLayout.LayoutParams(0, -2, 1f))
+            val t = PillToggle(this).apply {
+                setInitial(initial)
+                this.onToggle = { v -> sfx.tap(); onToggle(v) }
+            }
+            row.addView(t, LinearLayout.LayoutParams(px(60), px(44)))
+            row.setOnClickListener { t.performClick() }
+            sheet.addView(row, LinearLayout.LayoutParams(-1, px(52)).apply { topMargin = px(6) })
+        }
+        toggleRow("Vibration", progress.haptics) { progress.haptics = it; haptics.enabled = it }
+        toggleRow("Reduce motion", progress.reduceMotion) { progress.reduceMotion = it }
+
+        val close = {
+            onBack = null
+            if (reduce) host.removeView(scrim)
+            else {
+                sheet.animate().translationY(sheet.height.toFloat()).setDuration(220).start()
+                scrim.animate().alpha(0f).setDuration(220).withEndAction { host.removeView(scrim) }.start()
+            }
+        }
+        sheet.addView(button("DONE", primary = true) { close() }, wideParams().apply { topMargin = px(22) })
+        scrim.setOnClickListener { close() }
+        scrim.addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        host.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+        scrim.alpha = 0f
+        scrim.animate().alpha(1f).setDuration(200).start()
+        sheet.translationY = 600 * dp
+        sheet.animate().translationY(0f).setDuration(if (reduce) 120 else 320)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+        onBack = { close() }
+    }
 
     // ---------------------------------------------------------- level select
 
     private fun showLevelSelect() {
         val col = vertical()
         col.addView(header("LEVELS", "${progress.solvedCount()} / ${LevelCatalog.COUNT}") { showMenu() })
-        val current = progress.currentLevel()
+        val currentLevel = progress.currentLevel()
+        val openedAt = SystemClock.uptimeMillis()
+        val wipe = freshlySolved
+        freshlySolved = -1
         val grid = GridView(this).apply {
             numColumns = 5
             horizontalSpacing = px(10)
@@ -176,6 +295,7 @@ class MainActivity : Activity() {
             selector = GradientDrawable().apply { setColor(0) }
             isVerticalScrollBarEnabled = false
         }
+        val first = (currentLevel - 11).coerceAtLeast(0)
         grid.adapter = object : BaseAdapter() {
             override fun getCount() = LevelCatalog.COUNT
             override fun getItem(position: Int) = position + 1
@@ -187,45 +307,67 @@ class MainActivity : Activity() {
                     layoutParams = ViewGroup.LayoutParams(-1, px(60))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
                     setLineSpacing(0f, 0.8f)
+                    background = TileDrawable(dp)
                 }
+                tv.animate().cancel()
+                tv.alpha = 1f; tv.translationY = 0f
+                val bg = tv.background as TileDrawable
                 val state = progress.state(n)
                 val unlocked = progress.isUnlocked(n)
+                tv.text = if (state == '2') "$n\n★" else "$n"
                 when {
                     state != '0' -> {
-                        tv.text = if (state == '2') "$n\n★" else "$n"
                         tv.typeface = medium
-                        tv.setTextColor(Palette.BG)
-                        tv.background = tile(fill = Palette.TEXT, stroke = 0)
+                        bg.stroke = Palette.LINE
+                        if (n == wipe && !reduce) {
+                            bg.fill = 0f
+                            tv.setTextColor(Palette.TEXT)
+                            ValueAnimator.ofFloat(0f, 1f).apply {
+                                startDelay = 380; duration = 520
+                                interpolator = DecelerateInterpolator()
+                                addUpdateListener {
+                                    val f = it.animatedValue as Float
+                                    bg.fill = f
+                                    tv.setTextColor(if (f > 0.45f) Palette.BG else Palette.TEXT)
+                                }
+                            }.start()
+                        } else {
+                            bg.fill = 1f
+                            tv.setTextColor(Palette.BG)
+                        }
                     }
                     unlocked -> {
-                        tv.text = "$n"
                         tv.typeface = medium
                         tv.setTextColor(Palette.TEXT)
-                        tv.background = tile(fill = 0, stroke = if (n == current) Palette.TEXT else Palette.LINE)
+                        bg.fill = 0f
+                        bg.stroke = if (n == currentLevel) Palette.TEXT else Palette.LINE
                     }
                     else -> {
-                        tv.text = "$n"
                         tv.typeface = light
                         tv.setTextColor(Palette.TEXT_FAINT)
-                        tv.background = tile(fill = 0, stroke = Palette.LINE_FAINT)
+                        bg.fill = 0f
+                        bg.stroke = Palette.LINE_FAINT
                     }
+                }
+                // Tiles stagger in when the grid first opens.
+                val since = SystemClock.uptimeMillis() - openedAt
+                if (since < 500 && !reduce) {
+                    val order = (position - first).coerceIn(0, 60)
+                    tv.alpha = 0f
+                    tv.translationY = 10 * dp
+                    tv.animate().alpha(1f).translationY(0f).setStartDelay(order * 12L).setDuration(260)
+                        .setInterpolator(DecelerateInterpolator()).start()
                 }
                 return tv
             }
         }
-        grid.setOnItemClickListener { _, _, position, _ ->
+        grid.setOnItemClickListener { _, view, position, _ ->
             val n = position + 1
-            if (progress.isUnlocked(n)) { sfx.tap(); startLevel(n) }
+            if (progress.isUnlocked(n)) { sfx.tap(); startLevel(n, windowRect(view)) }
         }
         col.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
-        grid.setSelection((current - 11).coerceAtLeast(0))
+        grid.setSelection(first)
         setScreen(col) { showMenu() }
-    }
-
-    private fun tile(fill: Int, stroke: Int) = GradientDrawable().apply {
-        cornerRadius = 16 * dp
-        setColor(fill)
-        if (stroke != 0) setStroke((1.2f * dp).toInt().coerceAtLeast(1), stroke)
     }
 
     // ---------------------------------------------------------------- random
@@ -257,82 +399,121 @@ class MainActivity : Activity() {
         data class Random(val size: RandomSize) : Mode()
     }
 
-    internal fun startLevel(n: Int) = showGame(Mode.Campaign(n), LevelCatalog.level(n))
+    internal fun startLevel(n: Int, fromWindowRect: RectF? = null) =
+        showGame(Mode.Campaign(n), LevelCatalog.level(n), fromWindowRect)
 
     internal fun startRandom(size: RandomSize) =
-        showGame(Mode.Random(size), LevelCatalog.random(size, System.nanoTime()))
+        showGame(Mode.Random(size), LevelCatalog.random(size, System.nanoTime()), null)
 
-    private fun showGame(mode: Mode, level: Level) {
-        val frame = FrameLayout(this)
-        val col = vertical()
-        frame.addView(col, FrameLayout.LayoutParams(-1, -1))
-
-        val title = when (mode) {
-            is Mode.Campaign -> "LEVEL ${mode.level}"
-            is Mode.Random -> "RANDOM  ·  ${mode.size.label.uppercase()}"
+    /** The game screen; kept alive between consecutive levels so boards flow into each other. */
+    private inner class GameScreen {
+        val frame = FrameLayout(this@MainActivity)
+        val game = GameView(this@MainActivity)
+        val title = text("", 14f, Palette.TEXT, medium).apply { letterSpacing = 0.22f }
+        val status = StatusLine(this@MainActivity)
+        val tip = text("", 14f, Palette.TEXT_DIM, light).apply {
+            gravity = Gravity.CENTER; setPadding(px(28), px(4), px(28), px(22)); setLineSpacing(0f, 1.15f)
         }
-        val game = GameView(this)
-        game.hapticsEnabled = progress.haptics
-        game.sfx = sfx
-
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(px(14), px(10), px(14), px(6))
-        }
-        val goBack = { if (mode is Mode.Campaign) showLevelSelect() else showRandomMenu() }
-        bar.addView(icon(IconView.Kind.BACK) { goBack() })
-
-        val titles = vertical().apply { setPadding(px(14), 0, px(8), 0) }
-        titles.addView(text(title, 14f, Palette.TEXT, medium).apply { letterSpacing = 0.22f })
-        val status = text("", 12f, Palette.TEXT_DIM).apply { setPadding(0, px(2), 0, 0) }
-        titles.addView(status)
-        bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
-
         val fit = icon(IconView.Kind.FIT) { game.resetZoom() }.apply { visibility = View.GONE }
-        bar.addView(fit)
-        bar.addView(icon(IconView.Kind.HINT) { game.showHint() })
-        bar.addView(icon(IconView.Kind.RESTART) { game.restart() })
-        col.addView(bar)
-        col.addView(game, LinearLayout.LayoutParams(-1, 0, 1f))
+        var mode: Mode = Mode.Campaign(1)
+        var overlay: View? = null
 
-        val tip = (mode as? Mode.Campaign)?.level?.let { tutorialTip(it) }
-        if (tip != null) {
-            col.addView(text(tip, 14f, Palette.TEXT_DIM, light).apply {
-                gravity = Gravity.CENTER; setPadding(px(28), px(4), px(28), px(22)); setLineSpacing(0f, 1.15f)
-            })
-        } else {
-            col.addView(space(), LinearLayout.LayoutParams(1, px(16)))
+        init {
+            val col = vertical()
+            frame.addView(col, FrameLayout.LayoutParams(-1, -1))
+            val bar = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(14), px(10), px(14), px(6))
+            }
+            bar.addView(icon(IconView.Kind.BACK) { goBack() })
+            val titles = vertical().apply { setPadding(px(14), 0, px(8), 0) }
+            titles.addView(title)
+            titles.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(2) })
+            bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+            bar.addView(fit)
+            bar.addView(icon(IconView.Kind.HINT) { game.showHint() })
+            bar.addView(icon(IconView.Kind.RESTART) { game.restart() })
+            col.addView(bar)
+            col.addView(game, LinearLayout.LayoutParams(-1, 0, 1f))
+            col.addView(tip)
+
+            game.sfx = sfx
+            game.haptics = haptics
+            game.listener = object : GameView.Listener {
+                override fun onProgress(remaining: Int, total: Int, bumps: Int) =
+                    status.set(remaining, bumps, animate = remaining != total || bumps > 0)
+
+                override fun onSolved(bumps: Int) {
+                    when (val m = mode) {
+                        is Mode.Campaign -> {
+                            if (!progress.isSolved(m.level)) freshlySolved = m.level
+                            progress.complete(m.level, bumps == 0)
+                        }
+                        is Mode.Random -> progress.randomSolved = progress.randomSolved + 1
+                    }
+                    showWin(this@GameScreen, bumps)
+                }
+
+                override fun onZoomChanged(zoomed: Boolean) {
+                    if (zoomed && fit.visibility != View.VISIBLE) {
+                        fit.visibility = View.VISIBLE
+                        fit.alpha = 0f
+                        fit.animate().alpha(1f).setDuration(150).start()
+                    } else if (!zoomed) {
+                        fit.visibility = View.GONE
+                    }
+                }
+            }
         }
 
-        game.listener = object : GameView.Listener {
-            override fun onProgress(remaining: Int, total: Int, bumps: Int) {
-                status.text = buildString {
-                    append(if (remaining == 1) "1 arrow left" else "$remaining arrows left")
-                    if (bumps > 0) append("  ·  $bumps bump" + if (bumps == 1) "" else "s")
-                }
-            }
+        fun goBack() { if (mode is Mode.Campaign) showLevelSelect() else showRandomMenu() }
 
-            override fun onSolved(bumps: Int) {
-                when (mode) {
-                    is Mode.Campaign -> progress.complete(mode.level, bumps == 0)
-                    is Mode.Random -> progress.randomSolved = progress.randomSolved + 1
-                }
-                showWin(frame, mode, bumps)
+        fun bind(m: Mode) {
+            mode = m
+            title.text = when (m) {
+                is Mode.Campaign -> "LEVEL ${m.level}"
+                is Mode.Random -> "RANDOM  ·  ${m.size.label.uppercase()}"
             }
-
-            override fun onZoomChanged(zoomed: Boolean) {
-                if (zoomed && fit.visibility != View.VISIBLE) {
-                    fit.visibility = View.VISIBLE
-                    fit.alpha = 0f
-                    fit.animate().alpha(1f).setDuration(150).start()
-                } else if (!zoomed) {
-                    fit.visibility = View.GONE
-                }
-            }
+            val t = (m as? Mode.Campaign)?.level?.let { tutorialTip(it) }
+            tip.text = t ?: ""
+            tip.visibility = if (t == null) View.INVISIBLE else View.VISIBLE
+            game.reduceMotion = progress.reduceMotion
         }
-        game.setLevel(level)
-        setScreen(frame) { goBack() }
+
+        /** Removes the win card and un-blurs the board. */
+        fun dismissOverlay() {
+            val o = overlay ?: return
+            overlay = null
+            o.animate().alpha(0f).setDuration(180).withEndAction { frame.removeView(o) }.start()
+            blur(game, false)
+        }
+    }
+
+    private fun showGame(mode: Mode, level: Level, fromWindowRect: RectF?) {
+        val existing = gameScreen
+        if (existing != null && current === existing.frame) {
+            // Same screen: let the new board grow out of the old one.
+            existing.dismissOverlay()
+            existing.bind(mode)
+            val from = existing.game.boardRectOnScreen(RectF())
+            existing.game.setLevel(level, from)
+            onBack = { existing.goBack() }
+            sfx.whoosh()
+            return
+        }
+        val gs = GameScreen()
+        gs.bind(mode)
+        setScreen(gs.frame) { gs.goBack() }
+        gameScreen = gs
+        // Wait for layout so the transition source can be mapped into the board's coordinates.
+        gs.game.post {
+            val from = fromWindowRect?.let { r ->
+                val g = windowRect(gs.game)
+                RectF(r).apply { offset(-g.left, -g.top) }
+            }
+            gs.game.setLevel(level, from)
+        }
     }
 
     private fun tutorialTip(level: Int): String? = when (level) {
@@ -340,13 +521,29 @@ class MainActivity : Activity() {
         2 -> "Blocked? It just bounces back.\nNo lives, no failing. Take your time."
         3 -> "Arrows slide along their own body.\nOnly the way ahead of the head matters."
         4 -> "Stuck? Tap the bulb for a hint."
-        10 -> "Big board? Pinch to zoom,\nand drag with one finger to look around."
+        6 -> "Press and hold an arrow to see its path."
+        10 -> "Big board? Pinch or double-tap to zoom,\nand drag with one finger to look around."
         else -> null
     }
 
-    private fun showWin(frame: FrameLayout, mode: Mode, bumps: Int) {
+    private fun blur(v: View, on: Boolean) {
+        if (Build.VERSION.SDK_INT < 31 || reduce) return
+        if (!on) { v.setRenderEffect(null); return }
+        ValueAnimator.ofFloat(0.1f, 22f).apply {
+            duration = 420
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                val r = it.animatedValue as Float
+                v.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
+            }
+        }.start()
+    }
+
+    private fun showWin(gs: GameScreen, bumps: Int) {
+        val mode = gs.mode
+        val blurred = Build.VERSION.SDK_INT >= 31 && !reduce
         val overlay = FrameLayout(this).apply {
-            setBackgroundColor(Palette.SCRIM)
+            setBackgroundColor(if (blurred) 0x99000000.toInt() else Palette.SCRIM)
             isClickable = true
         }
         val card = vertical().apply {
@@ -391,14 +588,16 @@ class MainActivity : Activity() {
         overlay.addView(card, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
             leftMargin = px(28); rightMargin = px(28)
         })
-        frame.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        gs.frame.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        gs.overlay = overlay
+        blur(gs.game, true)
         overlay.alpha = 0f
         overlay.animate().alpha(1f).setDuration(260).start()
         // Card contents rise in one after another.
         for (i in 0 until card.childCount) {
             val child = card.getChildAt(i)
             child.alpha = 0f
-            child.translationY = 14 * dp
+            if (!reduce) child.translationY = 14 * dp
             child.animate().alpha(1f).translationY(0f).setStartDelay(120L + i * 55L).setDuration(300)
                 .setInterpolator(DecelerateInterpolator()).start()
         }
@@ -435,13 +634,15 @@ class MainActivity : Activity() {
             else setStroke((1 * dp).toInt().coerceAtLeast(1), Palette.LINE)
         }
         val mask = GradientDrawable().apply { cornerRadius = 27 * dp; setColor(Palette.TEXT) }
-        background = RippleDrawable(ColorStateList.valueOf(if (primary) 0x33000000 else 0x26FFFFFF), shape, mask)
+        background = RippleDrawable(ColorStateList.valueOf(if (primary) 0x22000000 else 0x1AFFFFFF), shape, mask)
         isClickable = true
+        pressSpring()
         setOnClickListener { sfx.tap(); onClick() }
     }
 
     private fun icon(kind: IconView.Kind, onClick: () -> Unit) = IconView(this, kind).apply {
         layoutParams = LinearLayout.LayoutParams(px(44), px(44)).apply { marginStart = px(8) }
+        pressSpring()
         setOnClickListener { if (kind != IconView.Kind.HINT) sfx.tap(); onClick() }
     }
 

@@ -13,18 +13,36 @@ There are no lives and no failing: a blocked arrow just bumps and slides back.
   and the solution chains get deeper. Some boards come in shapes (heart, ring, diamond,
   cross, hourglass, arch, circle…).
 - **Random puzzles**: endless boards in Small / Medium / Large / Huge.
-- **Hints** (unlimited), restart, level select showing solved and ★ perfect (no bumps) levels.
-- **Pinch to zoom (up to ~6× on big boards), drag with one finger to pan** (with momentum). When
-  zoomed you can pull the board's edges into the screen for breathing room; a reset button
-  appears while zoomed.
-- **Calm sound effects** (toggle on the menu): soft plucks that climb a pentatonic scale as the
-  board empties, a muted thud on a bump, a gentle chime for hints and a short arpeggio on a
-  clear. All synthesized in code (`Sfx.kt`), no audio files.
-  Arrows fire when you lift your finger, so a drag never triggers one by accident.
-- Minimal monochrome look: white arrows on true black. Arrows trace in at level start, leave a
-  trail and a spark as they escape, and the board ripples when cleared. The only colour is a
-  brief red flash on the arrow that blocked you.
-- Progress is saved on the device. Optional vibration.
+- **Look:** white lines on true black, with rounded bends and sleek chevron heads.
+  The only colour is a brief red glow on the arrow that blocked you.
+- **Motion:**
+  - Arrows draw themselves on in a wave from the centre.
+  - Escapes pull back slightly, then streak off with a light trail and fade past the
+    edge, leaving a small ring.
+  - Bumps squash the head and spring back, and the blocker wobbles.
+  - The board breathes and ripples when cleared, and the next level's dots glide
+    out of the previous board.
+  - The win card rises over a blurred board.
+- **Hints and preview:** the hint is a travelling light that runs along the arrow and
+  out along its escape path. Press and hold any arrow to preview its path and see
+  what blocks it.
+- **Zoom:** pinch (up to ~6×), double-tap empty space, or drag with one finger. Springs,
+  rubber-banding and momentum give it a physical feel, and a reset button appears while
+  zoomed. Arrows fire when you lift your finger and highlight the moment you touch them.
+- **Sound:** a live synthesizer (`audio/`) with soft mallet notes, a wooden "tok" for
+  bumps, glass chimes and a gentle room reverb.
+  - Each level has its own key and chord progression, so clearing a board plays a
+    little piece, ending in a resolving cadence.
+  - Sounds are placed left or right where they happen.
+  - Optional ambience pad, off by default. It stays silent if you're already playing music.
+  - Previews are in [`docs/audio`](docs/audio).
+- **Settings:** effects and ambience volume, vibration (with haptics composed from the
+  vibrator's primitives on Android 12+), and **Reduce motion**. The system "remove
+  animations" setting is honoured too.
+- **Smoothness:** the draw loop doesn't allocate. Idle arrows are cached in a static
+  render layer, timing follows the display's frame clock, and the game asks for the
+  panel's high refresh rate.
+- Progress is saved on the device.
 
 Every level is **guaranteed solvable**: the generator adds arrows one at a time, and each
 new arrow must have a clear escape line at the moment it's added, so removing them in
@@ -50,6 +68,11 @@ private key before publishing to an app store.
 - `game/Model.kt`: arrows, levels, board rules (`Board.blocker`, greedy solver)
 - `game/LevelGenerator.kt`: solvable-by-construction generator and board shapes
 - `game/LevelCatalog.kt`: difficulty curve for the 1000 levels and random sizes
-- `GameView.kt`: rendering, animations, zoom/pan, touch handling
+- `GameView.kt`: rendering, animations, touch handling
+- `render/ArrowShape.kt`: rounded, arc-length-parameterised arrow geometry
+- `render/Camera.kt`: zoom/pan physics (springs, rubber-band, fling)
+- `audio/Synth.kt`, `audio/Music.kt`, `audio/AudioEngine.kt`: synthesizer, music system, AudioTrack output
+- `Sfx.kt`, `Haptics.kt`: game events to sound and vibration
+- `ui/Widgets.kt`: slider, toggle, rolling status line, level tiles
 - `MainActivity.kt`: menu (with a self-playing demo board), level select, random mode, win screen
 - `IconView.kt`: the hand-drawn line icons
