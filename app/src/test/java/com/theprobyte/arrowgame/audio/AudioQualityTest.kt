@@ -138,6 +138,20 @@ class AudioQualityTest {
         assertTrue("synth should be idle after the tail dies away", s.isIdle)
     }
 
+    @Test
+    fun aNewNoteWakesAnIdleSynth() {
+        val s = Synth(sr)
+        render(4.0, s, emptyList())
+        assertTrue("silent synth should go idle", s.isIdle)
+        s.mallet(523f, 0.9f, 0f)
+        assertTrue("a new note must wake the synth immediately", !s.isIdle)
+        val out = render(0.3, s, emptyList())
+        assertTrue("the note must actually sound", out.maxOf { abs(it) } > 0.02f)
+        s.ambienceGain = 0.5f
+        render(4.0, s, emptyList())
+        assertTrue("ambience keeps the engine running", !s.isIdle)
+    }
+
     private fun writeWav(file: File, x: FloatArray) {
         val data = ByteBuffer.allocate(x.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (v in x) data.putShort((v.coerceIn(-1f, 1f) * 32767).toInt().toShort())

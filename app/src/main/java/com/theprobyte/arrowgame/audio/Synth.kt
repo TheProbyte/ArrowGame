@@ -39,8 +39,16 @@ class Synth(val sampleRate: Int) {
     private var silentSamples = 0
     private var rng = 0x2545F491
 
-    /** True once nothing has been audible for about two seconds. */
-    val isIdle: Boolean get() = silentSamples > sampleRate * 2
+    /**
+     * True once nothing has been audible for about two seconds *and* nothing is
+     * waiting to sound (a freshly started note or the ambience wakes it immediately).
+     */
+    val isIdle: Boolean
+        get() {
+            if (silentSamples <= sampleRate * 2 || ambienceGain > 0.0005f || pad.audible) return false
+            for (v in voices) if (v.active) return false
+            return true
+        }
 
     // ------------------------------------------------------------------ voices
 
@@ -94,6 +102,7 @@ class Synth(val sampleRate: Int) {
     }
 
     private fun start(v: Voice, kind: Kind, delayMs: Float, pan: Float, send: Float) {
+        silentSamples = 0
         v.active = true; v.kind = kind; v.age = 0
         v.delay = (delayMs * sr / 1000f).toInt().coerceAtLeast(0)
         v.np = 0; v.nEnv = 0f; v.glide = 0f; v.glideDec = 1f; v.low = 0f; v.band = 0f; v.nLp = 0f; v.bpF = 0f
