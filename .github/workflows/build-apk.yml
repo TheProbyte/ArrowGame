@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the build number is the commit count
 
       - uses: actions/setup-java@v4
         with:
@@ -25,29 +27,52 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Test level generator
+      - name: Build number
+        run: echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+
+      - name: Test
         run: ./gradlew --no-daemon testReleaseUnitTest
 
       - name: Build APK
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk ArrowUnwind.apk
+        run: cp app/build/outputs/apk/release/app-release.apk ArrowUnwind-1.${BUILD_NUMBER}.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ArrowUnwind-apk
-          path: ArrowUnwind.apk
+          name: ArrowUnwind-1.${{ env.BUILD_NUMBER }}
+          path: ArrowUnwind-*.apk
 
-      - name: Publish to the "latest" release
+      - name: Write the update notes (what changed since the last build)
+        if: github.ref_name == github.event.repository.default_branch
+        run: |
+          prev=$(git tag --list 'build-*' --sort=-v:refname | head -1)
+          {
+            echo "## What's new"
+            if [ -n "$prev" ]; then range="$prev..HEAD"; else range="-1"; fi
+            # A change's own list (lines starting "- " under its title) when it has one, else its title.
+            git log --no-merges --format='%x1e%s%x1f%b' $range | python3 -c '
+          import sys
+          for c in sys.stdin.read().split("\x1e"):
+              if not c.strip(): continue
+              subj, _, body = c.partition("\x1f")
+              items = [l.strip() for l in body.splitlines() if l.strip().startswith("- ")]
+              print("\n".join(items) if items else "- " + subj.strip())
+          ' | head -40
+            echo
+            echo "## Install"
+            echo "Open Settings in the game and tap Check for updates, or download the .apk below and open it."
+            echo "It installs over the previous version and keeps your progress."
+          } > notes.md
+          cat notes.md
+
+      - name: Publish release
+        if: github.ref_name == github.event.repository.default_branch
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: Arrow Unwind (latest build)
-          body: |
-            Latest build from `${{ github.ref_name }}` (${{ github.sha }}).
-            Download **ArrowUnwind.apk** on your Android phone and open it to install
-            (allow "Install unknown apps" for your browser if asked).
-          prerelease: true
-          make_latest: true
-          files: ArrowUnwind.apk
+          tag_name: build-${{ env.BUILD_NUMBER }}
+          name: Arrow Unwind 1.${{ env.BUILD_NUMBER }}
+          body_path: notes.md
+          files: ArrowUnwind-*.apk
+          make_latest: "true"

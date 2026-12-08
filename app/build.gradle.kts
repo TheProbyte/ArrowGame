@@ -5,6 +5,21 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+/**
+ * The build number is the number of commits on the branch, so a build made locally and
+ * one made by CI from the same commit agree, and every new commit counts as newer.
+ * The in-app updater compares it with the "build-N" tag of the latest GitHub release.
+ */
+val buildNumber: Int = run {
+    System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: try {
+        val p = ProcessBuilder("git", "rev-list", "--count", "HEAD")
+            .directory(rootDir).redirectErrorStream(true).start()
+        p.inputStream.bufferedReader().readText().trim().toInt().also { p.waitFor() }
+    } catch (e: Exception) {
+        1
+    }
+}
+
 android {
     namespace = "com.theprobyte.arrowgame"
     compileSdk = 35
@@ -13,8 +28,8 @@ android {
         applicationId = "com.theprobyte.arrowgame"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = buildNumber
+        versionName = "1.$buildNumber"
     }
 
     // A shared, non-secret key so that APKs built locally and in CI can be

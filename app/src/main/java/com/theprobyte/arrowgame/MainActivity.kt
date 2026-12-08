@@ -68,8 +68,26 @@ class MainActivity : Activity() {
         setContentView(root)
         goEdgeToEdge()
         root.post { preferHighRefreshRate() }
-        showMenu()
+        // Reopen whatever game was on screen when the app was left, progress and all.
+        val resume = progress.resume
+        val resumeLevel = resume?.removePrefix("level:")?.toIntOrNull()
+        when {
+            resumeLevel != null && resumeLevel in 1..LevelCatalog.COUNT -> startLevel(resumeLevel)
+            resume == "random" && progress.randomPartial() != null -> continueRandom()
+            else -> showMenu()
+        }
+        // Quietly look for a newer build every few hours (Settings shows it).
+        if (Build.FINGERPRINT != "robolectric") Updater.check(this, force = false, onFound = { onUpdateFound() })
     }
+
+    /** A newer build exists: the menu's Settings button says so. */
+    private var settingsButton: TextView? = null
+
+    private fun onUpdateFound() {
+        settingsButton?.text = settingsLabel()
+    }
+
+    private fun settingsLabel() = if (Updater.found != null) "SETTINGS  ·  UPDATE READY" else "SETTINGS"
 
     override fun onResume() {
         super.onResume()
@@ -130,6 +148,7 @@ class MainActivity : Activity() {
     /** Crossfades to [view]: the old screen drifts up and fades as the new one settles in. */
     private fun setScreen(view: View, back: (() -> Unit)?) {
         loadToken++ // a level still being generated for an old screen is dropped
+        progress.resume = null // showGame sets it again for game screens
         val old = current
         current = view
         if (old != null) {
@@ -190,13 +209,14 @@ class MainActivity : Activity() {
 
         val currentLevel = progress.currentLevel()
         val allDone = progress.solvedCount() >= LevelCatalog.COUNT
-        col.addView(button(if (allDone) "PLAY" else "PLAY  ·  LEVEL $currentLevel", primary = true) {
+        val verb = if (progress.partial(currentLevel) != null) "CONTINUE" else "PLAY"
+        col.addView(button(if (allDone) "PLAY" else "$verb  ·  LEVEL $currentLevel", primary = true) {
             val from = demo.boardRectOnScreen(RectF()).also { it.offset(windowRect(demo).left, windowRect(demo).top) }
             startLevel(currentLevel, from)
         }, wideParams())
         col.addView(button("LEVELS") { showLevelSelect() }, wideParams())
         col.addView(button("RANDOM PUZZLE") { showRandomMenu() }, wideParams())
-        col.addView(button("SETTINGS") { showSettings(frame) }, wideParams())
+        col.addView(button(settingsLabel()) { showSettings(frame) }.also { settingsButton = it }, wideParams())
         col.addView(space(), LinearLayout.LayoutParams(1, px(28)))
         val footer = "${progress.solvedCount()} / ${LevelCatalog.COUNT} SOLVED     ★ ${progress.perfectCount()} PERFECT"
         col.addView(text("", 11f, Palette.TEXT_DIM, medium).apply {
@@ -283,7 +303,32 @@ class MainActivity : Activity() {
                 scrim.animate().alpha(0f).setDuration(220).withEndAction { host.removeView(scrim) }.start()
             }
         }
-        sheet.addView(button("DONE", primary = true) { close() }, wideParams().apply { topMargin = px(22) })
+        // Updates: like the launcher's, checks GitHub Releases and installs over the game.
+        sheet.addView(View(this).apply { setBackgroundColor(Palette.LINE_FAINT) },
+            LinearLayout.LayoutParams(-1, px(1)).apply { topMargin = px(14); bottomMargin = px(12) })
+        val versionLine = text("Version ${Updater.versionName(this)}  ·  build ${Updater.build(this)}", 13f, Palette.TEXT_DIM)
+        sheet.addView(versionLine)
+        val updateStatus = text("", 13f, Palette.TEXT_DIM).apply { visibility = View.GONE; setPadding(0, px(4), 0, 0) }
+        sheet.addView(updateStatus)
+        val notes = text("", 13f, Palette.TEXT_DIM, light).apply { visibility = View.GONE; setPadding(0, px(6), 0, 0); setLineSpacing(0f, 1.15f) }
+        sheet.addView(notes)
+        lateinit var updateButton: TextView
+        fun say(msg: String) { updateStatus.text = msg; updateStatus.visibility = View.VISIBLE }
+        fun showFound(f: Updater.Found) {
+            updateButton.text = "UPDATE TO BUILD ${f.build}"
+            if (f.notes.isNotEmpty()) {
+                notes.text = f.notes.take(6).joinToString("\n") { "·  $it" }
+                notes.visibility = View.VISIBLE
+            }
+        }
+        updateButton = button(if (Updater.found != null) "UPDATE TO BUILD ${Updater.found!!.build}" else "CHECK FOR UPDATES") {
+            val f = Updater.found
+            if (f != null) Updater.update(this, f) { say(it) }
+            else Updater.check(this, force = true, report = { say(it) }, onFound = { showFound(it); onUpdateFound() })
+        }
+        Updater.found?.let { showFound(it) }
+        sheet.addView(updateButton, wideParams())
+        sheet.addView(button("DONE", primary = true) { close() }, wideParams().apply { topMargin = px(12) })
         scrim.setOnClickListener { close() }
         scrim.addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         host.addView(scrim, FrameLayout.LayoutParams(-1, -1))
@@ -331,6 +376,7 @@ class MainActivity : Activity() {
                 tv.animate().cancel()
                 tv.alpha = 1f; tv.translationY = 0f
                 val bg = tv.background as TileDrawable
+                bg.partial = if (progress.state(n) == '0') progress.partial(n)?.fraction ?: 0f else 0f
                 val state = progress.state(n)
                 val unlocked = progress.isUnlocked(n)
                 tv.text = if (state == '2') goldStars("$n\n★", Palette.GOLD_DEEP) else "$n"
@@ -404,6 +450,14 @@ class MainActivity : Activity() {
         body.addView(text("CHOOSE A SIZE", 11f, Palette.TEXT_DIM, medium).apply {
             gravity = Gravity.CENTER; letterSpacing = 0.3f; setPadding(0, px(12), 0, px(20))
         })
+        progress.randomPartial()?.let { (sizeIdx, _, p) ->
+            val size = RandomSize.entries.getOrNull(sizeIdx)
+            if (size != null) {
+                val left = p.total - p.removed.size
+                body.addView(button("CONTINUE  ·  ${size.label.uppercase()}  ·  $left LEFT", primary = true) { continueRandom() }, wideParams())
+                body.addView(space(), LinearLayout.LayoutParams(1, px(10)))
+            }
+        }
         for (size in RandomSize.entries) {
             body.addView(button("${size.label.uppercase()}  ·  ${size.w}×${size.h}") { startRandom(size) }, wideParams())
         }
@@ -416,7 +470,7 @@ class MainActivity : Activity() {
 
     private sealed class Mode {
         data class Campaign(val level: Int) : Mode()
-        data class Random(val size: RandomSize) : Mode()
+        data class Random(val size: RandomSize, val seed: Long) : Mode()
     }
 
     // Levels are generated off the UI thread (the biggest boards have hundreds of
@@ -441,8 +495,16 @@ class MainActivity : Activity() {
     }
 
     internal fun startRandom(size: RandomSize) {
+        progress.clearRandomPartial() // a new random board replaces the one left part-way
         val seed = System.nanoTime()
-        load({ LevelCatalog.random(size, seed) }) { level -> showGame(Mode.Random(size), level, null) }
+        load({ LevelCatalog.random(size, seed) }) { level -> showGame(Mode.Random(size, seed), level, null) }
+    }
+
+    /** Reopens the random puzzle that was left part-way. */
+    internal fun continueRandom() {
+        val (sizeIdx, seed, _) = progress.randomPartial() ?: return showRandomMenu()
+        val size = RandomSize.entries.getOrNull(sizeIdx) ?: return showRandomMenu()
+        load({ LevelCatalog.random(size, seed) }) { level -> showGame(Mode.Random(size, seed), level, null) }
     }
 
     /** Generates in the background, then shows the result unless the player moved on. */
@@ -492,7 +554,13 @@ class MainActivity : Activity() {
             bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
             bar.addView(fit)
             bar.addView(icon(IconView.Kind.HINT) { game.showHint() })
-            bar.addView(icon(IconView.Kind.RESTART) { game.restart() })
+            bar.addView(icon(IconView.Kind.RESTART) {
+                when (val m = mode) {
+                    is Mode.Campaign -> progress.clearPartial(m.level)
+                    is Mode.Random -> progress.clearRandomPartial()
+                }
+                game.restart()
+            })
             col.addView(bar)
             col.addView(game, LinearLayout.LayoutParams(-1, 0, 1f))
             col.addView(tip)
@@ -500,17 +568,24 @@ class MainActivity : Activity() {
             game.sfx = sfx
             game.haptics = haptics
             game.listener = object : GameView.Listener {
-                override fun onProgress(remaining: Int, total: Int, bumps: Int) =
+                override fun onProgress(remaining: Int, total: Int, bumps: Int) {
                     status.set(remaining, bumps, animate = remaining != total || bumps > 0)
+                    if (remaining > 0) saveProgress(remaining, total, bumps)
+                }
 
                 override fun onSolved(bumps: Int) {
                     when (val m = mode) {
                         is Mode.Campaign -> {
                             if (!progress.isSolved(m.level)) freshlySolved = m.level
                             progress.complete(m.level, bumps == 0)
+                            progress.clearPartial(m.level)
                         }
-                        is Mode.Random -> progress.randomSolved = progress.randomSolved + 1
+                        is Mode.Random -> {
+                            progress.randomSolved = progress.randomSolved + 1
+                            progress.clearRandomPartial()
+                        }
                     }
+                    progress.resume = null // a finished board isn't reopened on the next launch
                     showWin(this@GameScreen, bumps)
                 }
 
@@ -527,6 +602,28 @@ class MainActivity : Activity() {
         }
 
         fun goBack() { if (mode is Mode.Campaign) showLevelSelect() else showRandomMenu() }
+
+        /** Writes which arrows are cleared, so leaving (or the app being closed) loses nothing. */
+        fun saveProgress(remaining: Int, total: Int, bumps: Int) {
+            val level = game.currentLevel ?: return
+            val removed = game.removedArrows()
+            when (val m = mode) {
+                is Mode.Campaign -> {
+                    if (removed.isEmpty() && bumps == 0) progress.clearPartial(m.level)
+                    else progress.savePartial(m.level, Progress.Partial(Progress.Partial.fingerprint(level), total, bumps, removed))
+                }
+                is Mode.Random -> {
+                    progress.saveRandomPartial(m.size.ordinal, m.seed,
+                        Progress.Partial(Progress.Partial.fingerprint(level), total, bumps, removed))
+                }
+            }
+        }
+
+        /** Saved progress for [m] if it fits [level]'s board. */
+        fun savedFor(m: Mode, level: Level): Progress.Partial? = when (m) {
+            is Mode.Campaign -> progress.partial(m.level)
+            is Mode.Random -> progress.randomPartial()?.takeIf { it.first == m.size.ordinal && it.second == m.seed }?.third
+        }?.takeIf { it.matches(level) }
 
         fun bind(m: Mode) {
             mode = m
@@ -562,8 +659,10 @@ class MainActivity : Activity() {
             existing.dismissOverlay()
             existing.bind(mode)
             val from = existing.game.boardRectOnScreen(RectF())
-            existing.game.setLevel(level, from)
+            val saved = existing.savedFor(mode, level)
+            existing.game.setLevel(level, from, saved?.removed, saved?.bumps ?: 0)
             onBack = { existing.goBack() }
+            rememberResume(mode)
             sfx.whoosh()
             return
         }
@@ -571,13 +670,22 @@ class MainActivity : Activity() {
         gs.bind(mode)
         setScreen(gs.frame) { gs.goBack() }
         gameScreen = gs
+        rememberResume(mode)
         // Wait for layout so the transition source can be mapped into the board's coordinates.
         gs.game.post {
             val from = fromWindowRect?.let { r ->
                 val g = windowRect(gs.game)
                 RectF(r).apply { offset(-g.left, -g.top) }
             }
-            gs.game.setLevel(level, from)
+            val saved = gs.savedFor(mode, level)
+            gs.game.setLevel(level, from, saved?.removed, saved?.bumps ?: 0)
+        }
+    }
+
+    private fun rememberResume(mode: Mode) {
+        progress.resume = when (mode) {
+            is Mode.Campaign -> "level:${mode.level}"
+            is Mode.Random -> "random"
         }
     }
 

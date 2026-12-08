@@ -205,6 +205,10 @@ class TileDrawable(private val density: Float) : Drawable() {
     var fill = 0f
         set(v) { field = v; invalidateSelf() }
     var stroke = 0
+    /** For a level left part-way: how much of it is cleared (a thin bar along the bottom). */
+    var partial = 0f
+        set(v) { field = v; invalidateSelf() }
+
     /** Optional tiny silhouette of the level's board shape (unit width, see [Silhouettes]). */
     var silhouette: Silhouettes.Shape? = null
         set(v) { field = v; invalidateSelf() }
@@ -236,6 +240,18 @@ class TileDrawable(private val density: Float) : Drawable() {
                 c.drawCircle(r.centerX(), r.centerY(), maxR * fill, p)
                 c.restore()
             }
+        }
+        if (partial > 0f && fill < 0.5f) {
+            val inset = 12 * density
+            val y = r.bottom - 9 * density
+            p.style = Paint.Style.STROKE
+            p.strokeCap = Paint.Cap.ROUND
+            p.strokeWidth = 2 * density
+            p.color = Palette.LINE
+            c.drawLine(r.left + inset, y, r.right - inset, y, p)
+            p.color = Palette.TEXT
+            c.drawLine(r.left + inset, y, r.left + inset + (r.width() - 2 * inset) * partial.coerceIn(0f, 1f), y, p)
+            p.strokeCap = Paint.Cap.BUTT
         }
         val sil = silhouette
         if (sil != null && fill > 0.5f) {

@@ -273,10 +273,15 @@ class GameView(context: Context) : View(context) {
      * Shows a level. [morphFromScreen], if given, is a rectangle in this view's
      * coordinates (e.g. the previous board or a level tile) the dots glide out of.
      */
-    fun setLevel(l: Level, morphFromScreen: RectF? = null) {
+    fun setLevel(l: Level, morphFromScreen: RectF? = null, restoreRemoved: IntArray? = null, restoreBumps: Int = 0) {
         level = l
-        board = Board(l)
+        val bd = Board(l)
+        board = bd
         n = l.arrows.size
+        // Pick up where the player left off (never restoring a fully cleared board).
+        if (restoreRemoved != null && restoreRemoved.size < n) {
+            for (a in restoreRemoved) if (a in 0 until n) bd.remove(a)
+        }
         kind = IntArray(n); animStart = LongArray(n); animFrom = FloatArray(n)
         bumpDist = FloatArray(n); bumpTf = FloatArray(n); exitEdge = FloatArray(n)
         exitSlow = BooleanArray(n); exitTrail = FloatArray(n) { 1f }
@@ -286,7 +291,7 @@ class GameView(context: Context) : View(context) {
         shapes = arrayOfNulls(0)
         hintArrow = -1; previewArrow = -1; pressArrow = -1
         pAlive.fill(false)
-        bumps = 0
+        bumps = if (restoreRemoved != null) restoreBumps else 0
         flow = 0
         solvedFired = false
         breathStart = -1L; breathDone = false
@@ -301,8 +306,16 @@ class GameView(context: Context) : View(context) {
         sfx?.levelStarted(l.seed, n, levelProgress, showcase)
         scheduleIdle()
         invalidate()
-        listener?.onProgress(n, n, 0)
+        listener?.onProgress(bd.remaining, n, bumps)
     }
+
+    /** Indices of the arrows already cleared (for saving progress). */
+    fun removedArrows(): IntArray {
+        val b = board ?: return IntArray(0)
+        return (0 until n).filter { !b.alive[it] }.toIntArray()
+    }
+
+    val currentLevel: Level? get() = level
 
     fun restart() {
         val l = level ?: return
@@ -412,7 +425,7 @@ class GameView(context: Context) : View(context) {
         introEnd = if (bigIntro) 140f + 520f + 360f + (if (morphStart >= 0) 220f else 0f) else latest + 340f + 240f
         val chunks = layer.chunkCount
         chunkAlive = IntArray(chunks)
-        for (a in 0 until n) chunkAlive[layer.arrowChunk[a]]++
+        for (a in 0 until n) if (board?.alive?.get(a) == true) chunkAlive[layer.arrowChunk[a]]++
         chunkPulse = LongArray(chunks) { -1L }
         chunkMulA = FloatArray(chunks)
         chunkMulB = FloatArray(chunks)

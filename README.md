@@ -70,9 +70,18 @@ Every level is **guaranteed solvable**: the generator adds arrows one at a time,
 new arrow must have a clear escape line at the moment it's added, so removing them in
 reverse order always works. `LevelGeneratorTest` checks all 1000 levels.
 
-## Install
-Grab `ArrowUnwind.apk` from the **latest** release (built by GitHub Actions on every push)
-and open it on your phone. Allow "install unknown apps" for your browser if asked.
+## Install & updates
+Every push to the default branch builds a release tagged `build-N` (N = commit count, which
+is also the app's version code), with an `ArrowUnwind-1.N.apk` and a "What's new" list.
+Download the APK on your phone and open it (allow "install unknown apps" if asked).
+
+After that, **Settings → Check for updates** finds newer builds, downloads them and
+installs over the game, keeping your progress. The game also checks quietly every few
+hours, and the menu's Settings button says when an update is ready. This reads GitHub
+Releases without signing in, so it needs the repository to be public.
+
+Progress inside a level is saved on every move. Leaving a level, going home, or Android
+closing the app all pick up exactly where you were.
 
 ## Build
 Requires JDK 17+ and the Android SDK (platform 35).
