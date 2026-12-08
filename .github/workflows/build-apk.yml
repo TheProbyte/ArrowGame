@@ -57,7 +57,13 @@ jobs:
           for c in sys.stdin.read().split("\x1e"):
               if not c.strip(): continue
               subj, _, body = c.partition("\x1f")
-              items = [l.strip() for l in body.splitlines() if l.strip().startswith("- ")]
+              items = []
+              for l in body.splitlines():
+                  t = l.strip()
+                  if t.startswith("- "): items.append(t)
+                  elif t and items and l[:1].isspace(): items[-1] += " " + t  # a wrapped bullet
+                  elif not t and items: items.append("")  # a blank line ends the bullet
+              items = [i for i in items if i]
               print("\n".join(items) if items else "- " + subj.strip())
           ' | head -40
             echo
